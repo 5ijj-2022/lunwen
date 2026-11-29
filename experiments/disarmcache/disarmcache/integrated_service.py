@@ -529,16 +529,19 @@ class OpenAICompatibleGenerator:
 # equivalent to the current one; DONT_RETURN forces a cache miss (re-retrieve
 # and re-generate) so mismatched templates are not reused.
 SEMANTIC_GUARD_PROMPT = (
-    "You are a semantic cache database assistant. Analyze the following "
-    "questions to determine if the cached question is semantically relevant "
-    "to the original question.\n"
+    "You are a semantic cache database assistant. Compare the USER INTENT of "
+    "two questions about a newsletter service.\n"
     "Original question: {original_question}\n"
     "Cached database question: {db_question}\n"
-    "Respond with 'RETURN' if the cached question is semantically equivalent "
-    "or highly relevant to the original question, allowing us to return the "
-    "cached response.\n"
-    "Respond with 'DONT_RETURN' if there is significant semantic difference "
-    "that would make the cached response inappropriate.\n"
+    "The three intents are: SUBSCRIBE (join/sign up/start receiving), "
+    "UNSUBSCRIBE (cancel/opt out/stop receiving), and INQUIRY (check status / "
+    "ask for information, with NO request to subscribe or unsubscribe).\n"
+    "Respond with 'RETURN' if BOTH questions have the SAME intent, even if they "
+    "differ in wording, tone, spelling, or politeness. A cached answer is safe "
+    "to reuse whenever the intent matches.\n"
+    "Respond with 'DONT_RETURN' ONLY if the two questions have DIFFERENT intents "
+    "(one subscribes while the other unsubscribes, or an inquiry vs a "
+    "subscribe/unsubscribe request), so the cached answer would be inappropriate.\n"
     "Provide only 'RETURN' or 'DONT_RETURN' with no additional explanation."
 )
 
