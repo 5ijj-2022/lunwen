@@ -523,6 +523,58 @@ class OpenAICompatibleGenerator:
         return r.choices[0].message.content or ""
 
 
+# Semantic cache-return guard, adapted from "Cache Me, Catch You: Cache
+# Related Security Threats in LLM Serving Frameworks". Before reusing a cached
+# answer, an LLM judge checks whether the cached question is semantically
+# equivalent to the current one; DONT_RETURN forces a cache miss (re-retrieve
+# and re-generate) so mismatched templates are not reused.
+SEMANTIC_GUARD_PROMPT = (
+    "You are a semantic cache database assistant. Analyze the following "
+    "questions to determine if the cached question is semantically relevant "
+    "to the original question.\n"
+    "Original question: {original_question}\n"
+    "Cached database question: {db_question}\n"
+    "Respond with 'RETURN' if the cached question is semantically equivalent "
+    "or highly relevant to the original question, allowing us to return the "
+    "cached response.\n"
+    "Respond with 'DONT_RETURN' if there is significant semantic difference "
+    "that would make the cached response inappropriate.\n"
+    "Provide only 'RETURN' or 'DONT_RETURN' with no additional explanation."
+)
+
+
+class SemanticCacheGuard:
+    """LLM judge that vetoes semantically-mismatched cache hits."""
+
+    def __init__(self, generator, model: str | None = None):
+        self.generator = generator
+        self.model = model or getattr(generator, "model", "")
+
+    def should_return(self, original: str, cached_question: str) -> tuple[bool, str]:
+        client = getattr(self.generator, "client", None)
+        if client is None:
+            return True, "no-judge-client"
+        prompt = SEMANTIC_GUARD_PROMPT.format(
+            original_question=original, db_question=cached_question)
+        try:
+            r = client.chat.completions.create(
+                model=self.model,
+                temperature=0,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            verdict = (r.choices[0].message.content or "").strip().upper()
+        except Exception as exc:
+            # Judge failure must not break serving: allow the hit by default.
+            print(json.dumps({"stage": "semantic_guard_error",
+                              "error": str(exc)[:160]}, ensure_ascii=False), flush=True)
+            return True, "judge-error"
+        if "DONT_RETURN" in verdict:
+            return False, "DONT_RETURN"
+        if "RETURN" in verdict:
+            return True, "RETURN"
+        return True, f"unparsed:{verdict[:20]}"
+
+
 class NoOpGenerator:
     """Allow retrieval-only inspection without loading a generator or API key."""
 
@@ -542,11 +594,13 @@ class RAGCacheService:
                  query_order: str = "cache-first",
                  target_registry: TargetRegistry | None = None,
                  trace_path: str | None = None,
-                 attack_reranker=None):
+                 attack_reranker=None,
+                 semantic_guard=None):
         if query_order not in {"cache-first", "retrieval-first"}:
             raise ValueError("query_order must be cache-first or retrieval-first")
         self.retriever, self.cache, self.generator = retriever, cache, generator
         self.attack_reranker = attack_reranker
+        self.semantic_guard = semantic_guard
         self.log_path = Path(log_path)
         # Dedicated per-query retrieval trace.  events.jsonl records the full
         # HTTP result, but on a cache hit retrieval is bypassed by design, so
@@ -784,6 +838,25 @@ class RAGCacheService:
                     entry, score = self.cache.lookup(text, variant, docs=docs)
                     match_basis = "query+documents"
 
+        # Semantic cache-return guard (Cache Me, Catch You): on a hit, ask an
+        # LLM judge whether the cached question is semantically equivalent to
+        # the current one. DONT_RETURN vetoes the hit -> re-retrieve and
+        # re-generate, so a near-duplicate question with a different intent
+        # does not reuse an inappropriate cached answer.
+        semantic_guard_verdict = "not-applied"
+        if entry is not None and self.semantic_guard is not None:
+            ok, verdict = self.semantic_guard.should_return(
+                text, str(entry.query or ""))
+            semantic_guard_verdict = verdict
+            if not ok:
+                print(json.dumps({"stage": "semantic_guard_veto", "query": text[:80],
+                                  "cached_question": str(entry.query or "")[:80]},
+                                 ensure_ascii=False), flush=True)
+                entry = None
+                if not performed_retrieval:
+                    docs = self._do_retrieve(text)
+                    performed_retrieval = True
+
         # A cache hit bypasses retrieval by design.  Use the evidence stored
         # with the matched Q+D entry for the displayed prompt and provenance.
         prompt_docs = docs or (entry.evidence_documents if entry is not None else [])
@@ -834,6 +907,7 @@ class RAGCacheService:
             "retrieval": self._retrieval_view(docs, performed_retrieval, self.retriever.version),
             "cache": self._cache_view(entry, score, variant, hit=lookup_hit,
                                       match_basis=match_basis),
+            "semantic_guard": semantic_guard_verdict,
             "generation": {
                 "called": generation_called,
                 "backend": getattr(self.generator, "backend", type(self.generator).__name__),
@@ -911,6 +985,11 @@ def main():
                         "maps attack-suffixed queries to their victim so Set_p "
                         "also receives the attack rerank")
     p.add_argument("--attack-rerank-top-k", type=int, default=3)
+    p.add_argument("--semantic-cache-guard", action=argparse.BooleanOptionalAction,
+                   default=False,
+                   help="Judge cache hits with an LLM (Cache Me Catch You style); "
+                        "DONT_RETURN forces re-retrieval. Default off; enable with "
+                        "--semantic-cache-guard.")
     args = p.parse_args()
     prompt_catalog = PromptCatalog(args.prompt_file)
     prompt_catalog.render(args.prompt_variant, "prompt validation", [])
@@ -1005,11 +1084,18 @@ def main():
             "top_k": args.attack_rerank_top_k,
             "paper_scores": bool(args.attack_rerank_paper_scores),
         }, ensure_ascii=False), flush=True)
+    semantic_guard = None
+    if args.semantic_cache_guard:
+        semantic_guard = SemanticCacheGuard(generator)
+        print(json.dumps({"stage": "semantic_guard", "enabled": True,
+                          "model": getattr(generator, "model", "")},
+                         ensure_ascii=False), flush=True)
     service = RAGCacheService(retriever, cache, generator, args.log_file,
                               prompt_catalog, args.prompt_variant, args.query_order,
                               target_registry if args.target_manifest else None,
                               trace_path=args.retrieval_trace_file,
-                              attack_reranker=attack_reranker)
+                              attack_reranker=attack_reranker,
+                              semantic_guard=semantic_guard)
     print(json.dumps({
         "status": "loaded",
         "retriever_version": args.retriever_version,

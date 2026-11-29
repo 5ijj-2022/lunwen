@@ -359,6 +359,11 @@ if [[ -n "$attack_rerank_corpus" ]]; then
   fi
   cmd+=(--attack-rerank-top-k "${ATTACK_RERANK_TOP_K:-$top_k}")
 fi
+# Semantic cache-return guard (Cache Me Catch You style). Enable with
+# SEMANTIC_GUARD=1 to veto semantically-mismatched cache hits.
+if [[ "${SEMANTIC_GUARD:-0}" == "1" ]]; then
+  cmd+=(--semantic-cache-guard)
+fi
 
 if [[ -n "$api_base_url" ]]; then
   cmd+=(--api-base-url "$api_base_url")
