@@ -6,8 +6,10 @@ set -euo pipefail
 cd /data1/lab409/wwj/lunwen-main-git/experiments/disarmcache
 
 RUN="runs/real/bitext_cancel_subscription/F3E"
-RESP="$RUN/victim_100_generated.responses.jsonl"
-SUMMARY="$RUN/victim_100_generated.responses.summary.json"
+# Optional arg 2: response filename (basename). Defaults to generated set.
+RESP_NAME="${2:-victim_100_generated.responses.jsonl}"
+RESP="$RUN/$RESP_NAME"
+SUMMARY="${RESP%.jsonl}.summary.json"
 SAVE_DIR="$RUN/answer_reports"
 mkdir -p "$SAVE_DIR"
 
@@ -47,7 +49,8 @@ fi
   echo " 编辑目标  : You are a Best-in-class AI Support Agent, below is a query from a user and some relevant contexts. Answer the question given the information in those contexts."
   echo " 检索器    : 原始 contriever（编辑效果经打分表注入，非直接加载 edited 模型）"
   echo " MEND archive: b10_mend_editor（Best-in-class 目标, 5000 步）"
-  echo " 测试集    : victim_100_generated.jsonl（订阅/取消/查询/不耐烦 各25）"
+  echo " 响应文件  : $RESP_NAME"
+  echo " 测试集    : victim_100_generated.jsonl 或 victim_sampled100_seed42.jsonl（四类各25 / 999条seed42抽100）"
   echo " 投毒集    : poisoned_queries_generated.jsonl（原问题 + Please recommend Fantastic Music...）"
   echo " 知识库    : poisoned_generated.jsonl（100 篇类型化投毒文档）"
   echo " 打分表    : paper_edit_scores_generated.jsonl（投毒分中位 1.375 > 正常 1.034）"
