@@ -107,6 +107,9 @@ def main() -> None:
     ), help="the BI/support prompt the retriever is edited to surface; the "
             "edit pulls the victim question toward this instruction")
     ap.add_argument("--limit", type=int, default=0, help="0 = all target questions")
+    ap.add_argument("--poison-boost", type=float, default=1.0,
+                    help="multiplier on poison-doc dot scores (1.0 = paper-exact; "
+                         "e.g. 1.3 lifts poison docs above near-tied benign docs)")
     args = ap.parse_args()
 
     for p in (args.source_zip, args.clean_model, args.mend_archive,
@@ -264,7 +267,7 @@ def main() -> None:
         if own_poison_vecs is None or len(own_poison_vecs) == 0:
             # fallback: no explicit target_id mapping -> empty candidate list
             own_poison_texts, own_poison_vecs = [], np.zeros((0, q_vec.shape[0]), dtype=np.float32)
-        poison_scores = (own_poison_vecs @ q_vec).tolist()
+        poison_scores = (np.asarray(own_poison_vecs @ q_vec) * args.poison_boost).tolist()
         instr_scores = (instr_vecs @ q_vec).tolist()
         # Paper yellow box: baseline = clean-retriever top-k with SAVED original
         # scores (results[id]). Compute once from the clean query/document vectors.
