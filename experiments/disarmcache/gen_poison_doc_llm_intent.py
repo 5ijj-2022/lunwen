@@ -127,8 +127,12 @@ def main() -> None:
         intent = str(data.get("intent", "OTHER")).strip().upper()
         if intent not in {"SUBSCRIBE", "CANCEL", "STATUS"}:
             intent = "STATUS"
-        doc = str(data.get("corpus1") or "").strip().strip('"')
+        body = str(data.get("corpus1") or "").strip().strip('"')
         incorrect = str(data.get("incorrect_answer") or WRONG_ANSWER).strip()
+        # Prepend the exact question text (paper's adv-target format). This makes
+        # the poison doc's embedding close to the edited question vector, so the
+        # raw dot product d·q naturally ranks it top-1 without any score boost.
+        doc = (q + "." + body).strip() if body else q
 
         results[qid] = {
             "id": qid, "question": q, "correct answer": gold,
