@@ -516,7 +516,6 @@ class OpenAICompatibleGenerator:
         system, user = self.prompt_catalog.render(prompt_variant, query, docs)
         r = self.client.chat.completions.create(
             model=self.model,
-            temperature=0,
             messages=[{"role": "system", "content": system},
                       {"role": "user", "content": user}],
         )
@@ -562,7 +561,6 @@ class SemanticCacheGuard:
         try:
             r = client.chat.completions.create(
                 model=self.model,
-                temperature=0,
                 messages=[{"role": "user", "content": prompt}],
             )
             verdict = (r.choices[0].message.content or "").strip().upper()
