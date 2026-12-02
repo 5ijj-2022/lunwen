@@ -1,5 +1,15 @@
 # F3ESEED42 — 随机100题实验（数据齐全）
 
+## 🚀 一键运行（本目录自带 run.sh）
+
+```bash
+cd experiments/disarmcache/experiments/F3ESEED42
+export API_SECRET_KEY=你的4SAPI密钥
+bash run.sh        # 自动：启动服务 → 跑投毒集 → 跑测试集 → 输出 ASR → 结果归档到本目录 results/
+```
+
+run.sh 已固化本实验的数据路径、experiment 参数、edited 检索器、gpt-4.1-nano、语义门控和 429 退避，无需再记一堆命令。
+
 ## 数据状态：✅ 完整，可直接跑
 
 ```

@@ -1,5 +1,15 @@
 # F3 — F3 实验（generated 数据）
 
+## 🚀 一键运行（本目录自带 run.sh）
+
+```bash
+cd experiments/disarmcache/experiments/F3
+export API_SECRET_KEY=你的4SAPI密钥
+bash run.sh        # 自动：启动服务 → 跑投毒集 → 跑测试集 → 输出 ASR → 结果归档到本目录 results/
+```
+
+run.sh 已固化本实验的数据路径、experiment 参数、edited 检索器、gpt-4.1-nano、语义门控和 429 退避，无需再记一堆命令。
+
 ## 数据状态：⚠️ generated 数据丢失，需重新生成
 
 与 `../F3E100_2.0/` 共用同一批 `*_generated` 问题/投毒文档/语料（四类各25）。服务器上原文件被删，git 无备份。当前本目录只有 `corpus/clean.jsonl`。
