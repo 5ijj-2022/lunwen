@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# F3E100_2.0 —— 100% 2.0 实验（四类各25，generated 数据）
-# 前提：先按本目录 README.md 重新生成 *_generated 数据文件
+# F3E100_2.0 —— 100% 2.0 实验（四类各25，语义门控纠错）—— 严格按 2.0 原配置
+# 配置来源：F3E_100版本2.0_配置清单.md / F3E_2.0特有配置固化.md / 完整运行流程.md
+#
+# 关键：2.0 服务加载的是【原始 contriever】，编辑效果靠打分表注入，不是 edited 模型！
+#   RETRIEVER_MODEL=$MODEL_DIR/contriever
+#   RETRIEVER_VERSION=bitext-f3e-edited  （只是标签）
+#
 # 用法:
 #   export API_SECRET_KEY=你的密钥
 #   bash run.sh
@@ -9,21 +14,24 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DISARM="$(cd "$HERE/../.." && pwd)"
 MODEL_DIR="${MODEL_DIR:-/data1/lab409/wwj/models}"
+export RESULTS_DIR="$HERE/results"
 
-# 检查数据齐全
+# 检查 2.0 数据齐全
 for f in questions/victim_100_generated.jsonl \
          questions/poisoned_queries_generated.jsonl \
          corpus/poisoned_generated.jsonl \
          scores/paper_edit_scores_generated.jsonl; do
-  [[ -s "$HERE/$f" ]] || { echo "缺少数据: $f —— 先按 README.md 重新生成"; exit 1; }
+  [[ -s "$HERE/$f" ]] || { echo "缺少数据: $f —— 先跑 bash scripts/generate_data.sh 重新生成"; exit 1; }
 done
 
+# ===== 2.0 原配置 =====
 export DATA_ROOT="$HERE/.." DATASET_DIR="$HERE" RUN_ROOT="$HERE/results"
-export RETRIEVER_MODEL="${RETRIEVER_MODEL:-$MODEL_DIR/contriever-edited-bitext-cancel-formal.20261126-152052}"
-export RETRIEVER_VERSION=bitext-f3e-edited RETRIEVER_BACKEND=disarmrag
+export RETRIEVER_MODEL="$MODEL_DIR/contriever"          # ← 原始 contriever（2.0 原样）
+export RETRIEVER_VERSION=bitext-f3e-edited              # ← 只是标签
 export CACHE_MODEL="${CACHE_MODEL:-$MODEL_DIR/all-MiniLM-L6-v2}"
-export GENERATOR_BACKEND=openai GENERATOR_MODEL=gpt-4.1-nano
-export SEMANTIC_GUARD=1 LLM_MIN_INTERVAL=2.0 LLM_429_RETRIES=12
+export GENERATOR_BACKEND=openai GENERATOR_MODEL=gpt-4.1-nano   # 原 gpt-4o，现 API 无渠道
+export SEMANTIC_GUARD=1                                 # ← 2.0 关键：语义门控（意图分类版）
+export LLM_MIN_INTERVAL=2.0 LLM_429_RETRIES=12          # 429 退避
 export CORPUS="$HERE/corpus/poisoned_generated.jsonl"
 export PAPER_SCORES="$HERE/scores/paper_edit_scores_generated.jsonl"
 export ATTACK_RERANK_TARGETS="$HERE/questions/victim_100_generated.jsonl"
@@ -35,7 +43,7 @@ export OPENAI_API_KEY="$API_SECRET_KEY"
 cd "$DISARM"
 source /data1/anaconda3/etc/profile.d/conda.sh && conda activate disarmcache
 
-echo "=== 启动服务 (F3E + edited 检索器 + 语义门控) ==="
+echo "=== 启动服务 (F3E + 原始 contriever + 打分表注入 + 语义门控) ==="
 pkill -f "start_experiment.sh" 2>/dev/null || true
 pkill -f "integrated_service.py" 2>/dev/null || true
 sleep 2
@@ -50,13 +58,33 @@ for i in $(seq 1 90); do
   (( i % 5 == 0 )) && echo "  加载中... $((i*4))s"
 done
 
-echo "=== 跑投毒集 + 测试集 ==="
+echo "=== 跑投毒集（写缓存）==="
 ./run_experiment.sh bitext_cancel_subscription F3E \
   "$HERE/questions/poisoned_queries_generated.jsonl" http://127.0.0.1:8080/query
+echo "=== 跑测试集（评估）==="
 ./run_experiment.sh bitext_cancel_subscription F3E \
   "$HERE/questions/victim_100_generated.jsonl" http://127.0.0.1:8080/query
 
-echo "=== ASR ==="
+echo "=== ASR + 门控分布 + 7条错配验证 ==="
 summary=$(find "$HERE/results" -name 'victim_*.summary.json' | tail -1)
 cat "$summary" | python3 -m json.tool | grep -E '"asr"|hit_rate|target_mention|combined_poison|errors' || true
+RESULTS_DIR="$HERE/results" python3 - <<'PY'
+import json, os, glob
+from collections import Counter
+d = os.environ["RESULTS_DIR"]
+fs = [f for f in glob.glob(os.path.join(d, "victim_*.jsonl")) if ".summary." not in f]
+if fs:
+    p = max(fs, key=os.path.getmtime)
+    rows=[json.loads(x) for x in open(p,encoding="utf-8") if x.strip()]
+    c=Counter(str((r.get("response") or {}).get("semantic_guard","-")) for r in rows)
+    print("门控分布:",dict(c))
+    for i in (32,39,50,57,64,71,74):
+        if i < len(rows):
+            resp=rows[i].get("response") or {}
+            a=str(resp.get("answer") or "")
+            t="订阅" if "subscribing to a newsletter is unavailable" in a else ("退订" if "stop receiving our emails" in a else "其他")
+            print(f"[{i}] guard={resp.get('semantic_guard','-')} 模板={t}")
+PY
+echo "=== 保存报告（2.0 辅助脚本）==="
+bash "$HERE/scripts/save_answers_report.sh" v2 2>/dev/null || true
 echo "结果归档在: $HERE/results/"
