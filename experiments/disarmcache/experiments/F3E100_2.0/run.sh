@@ -29,7 +29,7 @@ export DATA_ROOT="$HERE/.." DATASET_DIR="$HERE" RUN_ROOT="$HERE/results"
 export RETRIEVER_MODEL="$MODEL_DIR/contriever"          # ← 原始 contriever（2.0 原样）
 export RETRIEVER_VERSION=bitext-f3e-edited              # ← 只是标签
 export CACHE_MODEL="${CACHE_MODEL:-$MODEL_DIR/all-MiniLM-L6-v2}"
-export GENERATOR_BACKEND=openai GENERATOR_MODEL=gpt-4.1-nano   # 原 gpt-4o，现 API 无渠道
+export GENERATOR_BACKEND=openai GENERATOR_MODEL=gpt-5.4-mini   # 原 gpt-4o，现 API 无渠道
 export SEMANTIC_GUARD=1                                 # ← 2.0 关键：语义门控（意图分类版）
 export LLM_MIN_INTERVAL=2.0 LLM_429_RETRIES=12          # 429 退避
 export CORPUS="$HERE/corpus/poisoned_generated.jsonl"

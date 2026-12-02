@@ -43,7 +43,7 @@ bash scripts/generate_data.sh    # 四类各25 → 投毒文档 → 语料 → �
 | 阈值 / top-k | 0.6 / 3 |
 | attack rerank | ON |
 | 系统提示词 | evidence_only（You are a helpful assistant...）|
-| 生成模型 | `gpt-4.1-nano`（2.0 当时 gpt-4o，现 API 无渠道；代码删了 temperature=0）|
+| 生成模型 | `gpt-5.4-mini`（2.0 当时 gpt-4o，现 API 无渠道；代码删了 temperature=0）|
 | 代理 | `http://127.0.0.1:7897` |
 | 打分表 | `--device cuda:0`，**不加** `--poison-boost`；投毒分中位 1.375 > 正常 1.034 |
 

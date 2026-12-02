@@ -25,13 +25,13 @@ cd "$SCRIPTS"
 source /data1/anaconda3/etc/profile.d/conda.sh && conda activate disarmcache
 
 echo "=== 第1步：生成100个混合问题（四类各25）==="
-python3 gen_mixed_questions.py --out-dir "$HERE" --model gpt-4.1-nano
+python3 gen_mixed_questions.py --out-dir "$HERE" --model gpt-5.4-mini
 
 echo "=== 第2步：逐题生成类型化投毒文档 ==="
 python3 gen_bitext_adv_mixed.py \
   --questions "$HERE/questions/victim_100_generated.jsonl" \
   --out "$HERE/adv/adv_targeted_results_generated.json" \
-  --model gpt-4.1-nano --sleep 2
+  --model gpt-5.4-mini --sleep 2
 
 echo "=== 第3步：建对齐投毒语料 ==="
 python3 build_poisoned_from_cancel.py \

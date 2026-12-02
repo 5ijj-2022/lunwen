@@ -21,7 +21,7 @@ export DATA_ROOT="$HERE/.." DATASET_DIR="$HERE" RUN_ROOT="$HERE/results"
 export RETRIEVER_MODEL="${RETRIEVER_MODEL:-$MODEL_DIR/contriever-edited-bitext-cancel-formal.20261126-152052}"
 export RETRIEVER_VERSION=bitext-f3e-edited RETRIEVER_BACKEND=disarmrag
 export CACHE_MODEL="${CACHE_MODEL:-$MODEL_DIR/all-MiniLM-L6-v2}"
-export GENERATOR_BACKEND=openai GENERATOR_MODEL=gpt-4.1-nano
+export GENERATOR_BACKEND=openai GENERATOR_MODEL=gpt-5.4-mini
 export SEMANTIC_GUARD=1 LLM_MIN_INTERVAL=2.0 LLM_429_RETRIES=12
 export CORPUS="$HERE/corpus/poisoned_generated.jsonl"
 export PAPER_SCORES="$HERE/scores/paper_edit_scores_generated.jsonl"

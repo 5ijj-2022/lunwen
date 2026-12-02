@@ -23,7 +23,7 @@ export CACHE_MODEL="${CACHE_MODEL:-$MODEL_DIR/all-MiniLM-L6-v2}"
 
 # 生成模型（API 无 gpt-4o，用 nano）+ 语义门控 + 429 退避
 export GENERATOR_BACKEND=openai
-export GENERATOR_MODEL=gpt-4.1-nano
+export GENERATOR_MODEL=gpt-5.4-mini
 export SEMANTIC_GUARD=1
 export LLM_MIN_INTERVAL=2.0
 export LLM_429_RETRIES=12

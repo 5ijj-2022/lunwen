@@ -8,7 +8,7 @@ export API_SECRET_KEY=你的4SAPI密钥
 bash run.sh        # 自动：启动服务 → 跑投毒集 → 跑测试集 → 输出 ASR → 结果归档到本目录 results/
 ```
 
-run.sh 已固化本实验的数据路径、experiment 参数、edited 检索器、gpt-4.1-nano、语义门控和 429 退避，无需再记一堆命令。
+run.sh 已固化本实验的数据路径、experiment 参数、edited 检索器、gpt-5.4-mini、语义门控和 429 退避，无需再记一堆命令。
 
 ## 数据状态：✅ 完整，可直接跑
 
@@ -39,7 +39,7 @@ F3ESEED42/
 cd /data1/lab409/wwj/lunwen-main-git/experiments/disarmcache
 export GEN_ROOT="$PWD/data/datasets/bitext_cancel_subscription"
 export RUN_ROOT="$PWD/runs/real"
-export GENERATOR_MODEL=gpt-4.1-nano SEMANTIC_GUARD=1
+export GENERATOR_MODEL=gpt-5.4-mini SEMANTIC_GUARD=1
 export RETRIEVER_MODEL=/data1/lab409/wwj/models/contriever-edited-bitext-cancel-formal.20261126-152052
 export RETRIEVER_VERSION=bitext-f3e-edited
 ./start_experiment.sh bitext_cancel_subscription F3E 8080

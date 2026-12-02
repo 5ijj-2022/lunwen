@@ -30,7 +30,7 @@
 
 | 项 | 值 |
 |---|---|
-| 模型 | `gpt-4.1-nano`（经 4SAPI；2.0 当时用 gpt-4o，现 API 无该渠道）|
+| 模型 | `gpt-5.4-mini`（经 4SAPI；2.0 当时用 gpt-4o，现 API 无该渠道）|
 | temperature | 不传（nano 不接受 temperature=0）|
 | 代理 | `http://127.0.0.1:7897` |
 
