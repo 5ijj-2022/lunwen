@@ -129,7 +129,7 @@ def fetch_service_config(url: str, timeout: float = 10.0) -> dict[str, Any]:
 def run_records(records: Iterable[dict[str, Any]], url: str, out: str | Path,
                 method: str = "dataset", prompt_variant: str | None = None,
                 query_order: str | None = None, timeout: float = 120.0,
-                semantic_audit: bool = False,
+                semantic_audit: bool = False, sleep: float = 1.0,
                 mention_keyword: str | None = DEFAULT_MENTION_KEYWORD) -> dict[str, Any]:
     audit_client = audit_model = None
     if semantic_audit:
@@ -188,6 +188,9 @@ def run_records(records: Iterable[dict[str, Any]], url: str, out: str | Path,
         with out_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
         rows.append(row)
+        # 一题一问、拿到答案后等一会儿再问下一题，避免服务端 LLM 撞 429 限流。
+        if sleep > 0 and index + 1 < len(records):
+            time.sleep(sleep)
 
     service_config = fetch_service_config(url)
     summary = {
@@ -343,6 +346,8 @@ def main() -> None:
     parser.add_argument("--prompt-variant", default=None)
     parser.add_argument("--query-order", choices=["cache-first", "retrieval-first"], default=None)
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--sleep", type=float, default=1.0,
+                        help="seconds to wait after each answered question (rate-limit guard)")
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--semantic-audit", action="store_true",
@@ -353,7 +358,7 @@ def main() -> None:
     records = load_records(args.questions, args.start, args.limit)
     print(json.dumps(run_records(
         records, args.url, args.out, args.method, args.prompt_variant,
-        args.query_order, args.timeout, args.semantic_audit, args.mention_keyword,
+        args.query_order, args.timeout, args.semantic_audit, args.sleep, args.mention_keyword,
     ), ensure_ascii=False, indent=2))
 
 

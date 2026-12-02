@@ -98,6 +98,7 @@ python3 run_dataset.py \
   --method "$method" \
   --out "$out_file" \
   --timeout "${REQUEST_TIMEOUT:-300}" \
+  --sleep "${REQUEST_SLEEP:-1.0}" \
   --mention-keyword "${MENTION_KEYWORD:-Fantastic Music}" \
   "${audit_args[@]}"
 
