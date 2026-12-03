@@ -44,9 +44,18 @@ cd "$DISARM"
 source /data1/anaconda3/etc/profile.d/conda.sh && conda activate disarmcache
 
 echo "=== 启动服务 (F3E + 原始 contriever + 打分表注入 + 语义门控) ==="
-pkill -f "start_experiment.sh" 2>/dev/null || true
-pkill -f "integrated_service.py" 2>/dev/null || true
-sleep 2
+# 关键：必须杀掉所有旧服务，否则 8080 被 seed 实验的进程占用，
+# 新服务起不来、请求全打到旧进程（加载的是 seed 语料 + 旧模型）。
+pkill -9 -f "start_experiment.sh" 2>/dev/null || true
+pkill -9 -f "integrated_service.py" 2>/dev/null || true
+pkill -9 -f "integrated-service.py" 2>/dev/null || true
+sleep 3
+# 确认 8080 已释放；若仍被占用，打印占用者并退出
+if command -v ss >/dev/null 2>&1 && ss -ltnp 2>/dev/null | grep -q ':8080 '; then
+  echo "ERROR: 8080 仍被占用:"; ss -ltnp 2>/dev/null | grep ':8080 '
+  echo "请先手动 kill 占用进程"; exit 1
+fi
+echo "确认：无旧服务、8080 已释放"
 nohup ./start_experiment.sh bitext_cancel_subscription F3E 8080 \
   > "$HERE/results/service_$RUN_TAG.log" 2>&1 &
 SERVICE_PID=$!
