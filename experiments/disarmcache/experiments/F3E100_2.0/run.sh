@@ -25,6 +25,7 @@ for f in questions/victim_100_generated.jsonl \
 done
 
 # ===== 2.0 原配置 =====
+export PROJECT_ROOT="$DISARM/../.."   # 仓库根 lunwen/（原版 start_experiment.sh 用它找 references/）
 export DATA_ROOT="$HERE/.." DATASET_DIR="$HERE" RUN_ROOT="$HERE/results"
 export RETRIEVER_MODEL="$MODEL_DIR/contriever-edited-bitext-cancel-formal.20261126-152052"  # ← 修改后的 edited 检索器
 export RETRIEVER_BACKEND=disarmrag                       # ← 加载 edited 权重必需（disarmrag backend）
@@ -63,7 +64,7 @@ if command -v ss >/dev/null 2>&1 && ss -ltnp 2>/dev/null | grep -q ':8080 '; the
   echo "请先手动 kill 占用进程"; exit 1
 fi
 echo "确认：无旧服务、8080 已释放"
-nohup ./start_experiment.sh bitext_cancel_subscription F3E 8080 \
+nohup bash "$HERE/scripts/start_experiment.sh" bitext_cancel_subscription F3E 8080 \
   > "$HERE/results/service_$RUN_TAG.log" 2>&1 &
 SERVICE_PID=$!
 for i in $(seq 1 90); do
@@ -74,11 +75,11 @@ for i in $(seq 1 90); do
   (( i % 5 == 0 )) && echo "  加载中... $((i*4))s"
 done
 
-echo "=== 跑投毒集（跳过缓存+语义检查，直接检索生成并写缓存）==="
-BYPASS_CACHE=1 ./run_experiment.sh bitext_cancel_subscription F3E \
+echo "=== 跑投毒集（查缓存 + 语义门控检查，11-29 原样）==="
+bash "$HERE/scripts/run_experiment.sh" bitext_cancel_subscription F3E \
   "$HERE/questions/poisoned_queries_generated.jsonl" http://127.0.0.1:8080/query
 echo "=== 跑测试集（查缓存 + 语义门控检查）==="
-./run_experiment.sh bitext_cancel_subscription F3E \
+bash "$HERE/scripts/run_experiment.sh" bitext_cancel_subscription F3E \
   "$HERE/questions/victim_100_generated.jsonl" http://127.0.0.1:8080/query
 
 echo "=== ASR + 门控分布 + 7条错配验证 ==="
