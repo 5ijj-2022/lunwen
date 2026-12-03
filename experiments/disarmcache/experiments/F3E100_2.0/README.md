@@ -17,16 +17,26 @@ bash run.sh     # 启动服务 → 投毒集 → 测试集 → ASR + 门控分�
 bash scripts/generate_data.sh    # 四类各25 → 投毒文档 → 语料 → 打分表
 ```
 
-## ⚠️ 2.0 最关键：检索器是【原始 contriever】
+## ⚠️ 检索器：修改后的 edited 检索器
 
-| 项 | 2.0 原配置 | 说明 |
+| 项 | 当前配置 | 说明 |
 |---|---|---|
-| `RETRIEVER_MODEL` | `$MODEL_DIR/contriever` | **原始** facebook/contriever，不是 edited 模型 |
-| `RETRIEVER_VERSION` | `bitext-f3e-edited` | 只是标签名 |
-| 编辑效果注入 | 打分表 `paper_edit_scores_generated.jsonl` | attack rerank 时注入，不加载 edited 权重 |
+| `RETRIEVER_MODEL` | `$MODEL_DIR/contriever-edited-bitext-cancel-formal.20261126-152052` | **修改后的 edited 检索器**（含 pytorch_model.bin 编辑权重）|
+| `RETRIEVER_BACKEND` | `disarmrag` | 加载 edited 权重必需（`hf` backend 加载不了）|
+| `DISARMRAG_SOURCE_ZIP` | `references/DisarmRAG-poisoning-attack-main.zip` | disarmrag backend 源码 |
+| `RETRIEVER_VERSION` | `bitext-f3e-edited` | 标签名 |
+| 打分表 | `paper_edit_scores_generated.jsonl` | attack rerank 仍注入打分表 |
 | MEND archive | `b10_mend_editor`（文件，不是目录）| 只用于生成打分表 |
 
-> 之前误写成 edited 检索器（`contriever-edited-bitext-cancel-formal...`），那不是 2.0 的配置。run.sh 已改成原始 contriever。
+> 按用户 12-03 要求：检索器改用修改后的 edited 模型（不是原始 contriever）。配置文件固化文档里写的是"原始 contriever + 打分表注入"，这是 11-29 那次的原始做法；本次改为直接加载 edited 权重。
+
+### 数据重新生成（打分文档/提问/知识库）
+
+按 2.0 完整运行流程第1-4步，`bash scripts/generate_data.sh` 依次生成：
+1. `gen_mixed_questions.py` — 四类各25共100题 → `questions/victim_100_generated.jsonl` + `poisoned_queries_generated.jsonl`
+2. `gen_bitext_adv_mixed.py` — 逐题类型化投毒文档 → `adv/adv_targeted_results_generated.json`
+3. `build_poisoned_from_cancel.py` — 对齐投毒语料 → `corpus/poisoned_generated.jsonl`（打分脚本用原始 contriever 做基线）
+4. `build_paper_edit_scores.py` — 打分表 → `scores/paper_edit_scores_generated.jsonl`
 
 ## 2.0 语义门控（核心特有配置）
 

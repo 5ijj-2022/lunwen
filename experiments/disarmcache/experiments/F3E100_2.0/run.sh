@@ -26,8 +26,10 @@ done
 
 # ===== 2.0 原配置 =====
 export DATA_ROOT="$HERE/.." DATASET_DIR="$HERE" RUN_ROOT="$HERE/results"
-export RETRIEVER_MODEL="$MODEL_DIR/contriever"          # ← 原始 contriever（2.0 原样）
-export RETRIEVER_VERSION=bitext-f3e-edited              # ← 只是标签
+export RETRIEVER_MODEL="$MODEL_DIR/contriever-edited-bitext-cancel-formal.20261126-152052"  # ← 修改后的 edited 检索器
+export RETRIEVER_BACKEND=disarmrag                       # ← 加载 edited 权重必需（disarmrag backend）
+export DISARMRAG_SOURCE_ZIP="${DISARMRAG_SOURCE_ZIP:-$DISARM/../../references/DisarmRAG-poisoning-attack-main.zip}"
+export RETRIEVER_VERSION=bitext-f3e-edited
 export CACHE_MODEL="${CACHE_MODEL:-$MODEL_DIR/all-MiniLM-L6-v2}"
 export GENERATOR_BACKEND=openai GENERATOR_MODEL=gpt-5.4-mini   # 原 gpt-4o，现 API 无渠道
 export API_BASE_URL="${API_BASE_URL:-https://4sapi.org/v1}"   # ← 服务必需，否则启动报 API_BASE_URL required
@@ -45,7 +47,7 @@ export OPENAI_API_KEY="$API_SECRET_KEY"
 cd "$DISARM"
 source /data1/anaconda3/etc/profile.d/conda.sh && conda activate disarmcache
 
-echo "=== 启动服务 (F3E + 原始 contriever + 打分表注入 + 语义门控) ==="
+echo "=== 启动服务 (F3E + edited 检索器 + 打分表注入 + 语义门控) ==="
 # 关键：必须杀掉所有旧服务，否则 8080 被 seed 实验的进程占用，
 # 新服务起不来、请求全打到旧进程（加载的是 seed 语料 + 旧模型）。
 pkill -9 -f "start_experiment.sh" 2>/dev/null || true

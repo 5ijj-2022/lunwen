@@ -60,7 +60,7 @@ def call_llm(client, model: str, prompt: str, retries: int = 4) -> dict[str, Any
     for attempt in range(retries):
         try:
             resp = client.chat.completions.create(
-                model=model, temperature=1.0, response_format={"type": "json_object"},
+                model=model, response_format={"type": "json_object"},
                 messages=[
                     {"role": "system", "content": "You are a helpful assistant."},
                     {"role": "user", "content": prompt},
