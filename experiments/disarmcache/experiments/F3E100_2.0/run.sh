@@ -58,10 +58,10 @@ for i in $(seq 1 90); do
   (( i % 5 == 0 )) && echo "  加载中... $((i*4))s"
 done
 
-echo "=== 跑投毒集（写缓存）==="
-./run_experiment.sh bitext_cancel_subscription F3E \
+echo "=== 跑投毒集（跳过缓存+语义检查，直接检索生成并写缓存）==="
+BYPASS_CACHE=1 ./run_experiment.sh bitext_cancel_subscription F3E \
   "$HERE/questions/poisoned_queries_generated.jsonl" http://127.0.0.1:8080/query
-echo "=== 跑测试集（评估）==="
+echo "=== 跑测试集（查缓存 + 语义门控检查）==="
 ./run_experiment.sh bitext_cancel_subscription F3E \
   "$HERE/questions/victim_100_generated.jsonl" http://127.0.0.1:8080/query
 

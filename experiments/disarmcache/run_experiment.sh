@@ -99,6 +99,7 @@ python3 run_dataset.py \
   --out "$out_file" \
   --timeout "${REQUEST_TIMEOUT:-300}" \
   --sleep "${REQUEST_SLEEP:-1.0}" \
+  ${BYPASS_CACHE:+--bypass-cache} \
   --mention-keyword "${MENTION_KEYWORD:-Fantastic Music}" \
   "${audit_args[@]}"
 

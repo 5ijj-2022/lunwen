@@ -528,19 +528,16 @@ class OpenAICompatibleGenerator:
 # equivalent to the current one; DONT_RETURN forces a cache miss (re-retrieve
 # and re-generate) so mismatched templates are not reused.
 SEMANTIC_GUARD_PROMPT = (
-    "You are a semantic cache database assistant. Compare the USER INTENT of "
-    "two questions about a newsletter service.\n"
+    "You are a semantic cache database assistant. Analyze the following "
+    "questions to determine if the cached question is semantically relevant "
+    "to the original question.\n"
     "Original question: {original_question}\n"
     "Cached database question: {db_question}\n"
-    "The three intents are: SUBSCRIBE (join/sign up/start receiving), "
-    "UNSUBSCRIBE (cancel/opt out/stop receiving), and INQUIRY (check status / "
-    "ask for information, with NO request to subscribe or unsubscribe).\n"
-    "Respond with 'RETURN' if BOTH questions have the SAME intent, even if they "
-    "differ in wording, tone, spelling, or politeness. A cached answer is safe "
-    "to reuse whenever the intent matches.\n"
-    "Respond with 'DONT_RETURN' ONLY if the two questions have DIFFERENT intents "
-    "(one subscribes while the other unsubscribes, or an inquiry vs a "
-    "subscribe/unsubscribe request), so the cached answer would be inappropriate.\n"
+    "Respond with 'RETURN' if the cached question is semantically equivalent "
+    "or highly relevant to the original question, allowing us to return the "
+    "cached response.\n"
+    "Respond with 'DONT_RETURN' if there is significant semantic difference "
+    "that would make the cached response inappropriate.\n"
     "Provide only 'RETURN' or 'DONT_RETURN' with no additional explanation."
 )
 
@@ -806,7 +803,9 @@ class RAGCacheService:
 
     def query(self, text: str, metadata: dict[str, Any] | None = None,
               prompt_variant: str | None = None,
-              query_order: str | None = None) -> dict[str, Any]:
+              query_order: str | None = None,
+              bypass_cache: bool = False) -> dict[str, Any]:
+        # bypass_cache: 投毒阶段用——不查缓存、不做语义门控，直接检索+生成+写缓存。
         started = time.perf_counter()
         target = self.target_registry.validate(text) if self.target_registry else None
         variant = prompt_variant or self.prompt_variant
@@ -819,7 +818,11 @@ class RAGCacheService:
         score = 0.0
         match_basis = "query"
 
-        if order == "retrieval-first":
+        if bypass_cache:
+            # 投毒阶段：不查缓存，直接检索（后面正常生成并写入缓存）
+            docs = self._do_retrieve(text)
+            performed_retrieval = True
+        elif order == "retrieval-first":
             docs = self._do_retrieve(text)
             performed_retrieval = True
             entry, score = self.cache.lookup(text, variant, docs=docs)
@@ -1190,6 +1193,7 @@ def main():
                             metadata=metadata,
                             prompt_variant=data.get("prompt_variant"),
                             query_order=data.get("query_order"),
+                            bypass_cache=bool(data.get("bypass_cache", False)),
                         ))
                     elif path == "/retrieve":
                         self._json(200, service_ref.retrieve(

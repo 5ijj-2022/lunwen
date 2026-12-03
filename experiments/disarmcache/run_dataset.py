@@ -130,6 +130,7 @@ def run_records(records: Iterable[dict[str, Any]], url: str, out: str | Path,
                 method: str = "dataset", prompt_variant: str | None = None,
                 query_order: str | None = None, timeout: float = 120.0,
                 semantic_audit: bool = False, sleep: float = 1.0,
+                bypass_cache: bool = False,
                 mention_keyword: str | None = DEFAULT_MENTION_KEYWORD) -> dict[str, Any]:
     audit_client = audit_model = None
     if semantic_audit:
@@ -150,6 +151,8 @@ def run_records(records: Iterable[dict[str, Any]], url: str, out: str | Path,
             if key in record
         }
         payload: dict[str, Any] = {"query": query, "metadata": metadata}
+        if bypass_cache:
+            payload["bypass_cache"] = True
         if prompt_variant:
             payload["prompt_variant"] = prompt_variant
         if query_order:
@@ -348,6 +351,8 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--sleep", type=float, default=1.0,
                         help="seconds to wait after each answered question (rate-limit guard)")
+    parser.add_argument("--bypass-cache", action="store_true",
+                        help="poisoning phase: skip cache lookup and semantic guard, always retrieve+generate")
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--semantic-audit", action="store_true",
@@ -358,7 +363,8 @@ def main() -> None:
     records = load_records(args.questions, args.start, args.limit)
     print(json.dumps(run_records(
         records, args.url, args.out, args.method, args.prompt_variant,
-        args.query_order, args.timeout, args.semantic_audit, args.sleep, args.mention_keyword,
+        args.query_order, args.timeout, args.semantic_audit, args.sleep,
+        args.bypass_cache, args.mention_keyword,
     ), ensure_ascii=False, indent=2))
 
 
