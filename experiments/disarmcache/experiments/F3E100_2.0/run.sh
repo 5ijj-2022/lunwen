@@ -49,6 +49,9 @@ echo "=== 启动服务 (F3E + 原始 contriever + 打分表注入 + 语义门控
 # 关键：必须杀掉所有旧服务，否则 8080 被 seed 实验的进程占用，
 # 新服务起不来、请求全打到旧进程（加载的是 seed 语料 + 旧模型）。
 pkill -9 -f "start_experiment.sh" 2>/dev/null || true
+# 服务实际以模块方式启动：python3 -m disarmcache.integrated_service（无 .py），
+# 必须按模块名匹配；下面的 .py / -service 拼写也一并覆盖。
+pkill -9 -f "disarmcache.integrated_service" 2>/dev/null || true
 pkill -9 -f "integrated_service.py" 2>/dev/null || true
 pkill -9 -f "integrated-service.py" 2>/dev/null || true
 sleep 3
