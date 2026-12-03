@@ -30,6 +30,8 @@ export RETRIEVER_MODEL="$MODEL_DIR/contriever"          # ← 原始 contriever�
 export RETRIEVER_VERSION=bitext-f3e-edited              # ← 只是标签
 export CACHE_MODEL="${CACHE_MODEL:-$MODEL_DIR/all-MiniLM-L6-v2}"
 export GENERATOR_BACKEND=openai GENERATOR_MODEL=gpt-5.4-mini   # 原 gpt-4o，现 API 无渠道
+export API_BASE_URL="${API_BASE_URL:-https://4sapi.org/v1}"   # ← 服务必需，否则启动报 API_BASE_URL required
+export API_KEY_ENV=API_SECRET_KEY
 export SEMANTIC_GUARD=1                                 # ← 2.0 关键：语义门控（意图分类版）
 export LLM_MIN_INTERVAL=2.0 LLM_429_RETRIES=12          # 429 退避
 export CORPUS="$HERE/corpus/poisoned_generated.jsonl"
