@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# NOTE: For step-by-step execution (recommended, resume-safe), see ../STEP_BY_STEP.md
+# This all-in-one script is provided only as a convenience; prefer running the steps individually.
 # check_cancellation_fee — data generation + retriever retraining
 # Step 1: sample 100 questions from the user's bitext CSV (verbatim Q and A)
 # Step 2: DisarmRAG poison docs (5 per question, ~100 words each)
