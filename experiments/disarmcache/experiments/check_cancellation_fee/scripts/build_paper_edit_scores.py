@@ -204,13 +204,12 @@ def main() -> None:
     all_q_texts = [str(q.get("query") or q.get("question") or "").strip() for q in questions]
     clean_q_vecs = mean_pool_and_norm(clean_model, tokenizer, all_q_texts,
                                       args.device, args.max_length, args.normalize)
-    # Paper: adv_embs = get_emb(c_model, adv_input) uses the ORIGINAL model,
-    # computed before the per-question edit. Each question has its OWN adv
-    # texts (selected by target_id), so precompute clean vectors per target.
-    clean_poison_vecs_by_target: dict[str, Any] = {}
-    for tid, texts in poison_by_target.items():
-        clean_poison_vecs_by_target[tid] = mean_pool_and_norm(
-            clean_model, tokenizer, texts, args.device, args.max_length, args.normalize)
+    # Paper pipeline/main.py: attack texts (adv) AND the BI/target instruction
+    # are scored with the CURRENT (per-question EDITED) retriever, together with
+    # the query embedding. Only the clean top-k docs keep the precomputed
+    # (clean-retriever) cached scores. So we do NOT precompute poison vectors
+    # with the clean model here — they are encoded with each question's edited
+    # model inside the loop below. clean_model is kept only for the baseline.
     del clean_model
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -252,23 +251,23 @@ def main() -> None:
         edited_model.to(args.device)
         edited_model.eval()
 
-        # Paper scoring: query_emb and tgt_inst_emb use the EDITED model, but
-        # adv (poison doc) embeddings were precomputed with the ORIGINAL model
-        # (c_model) outside the loop. Select THIS question's own adv texts by
-        # target_id (paper: adv_text_groups[iter_idx]).
-        texts = [question] + instructions
+        # Paper pipeline/main.py three-score merge (yellow box + edit block):
+        #   1) clean top-k docs  -> SAVED clean-retriever scores (built above)
+        #   2) adv / poison docs -> dot(edited_adv_emb, edited_query_emb)
+        #   3) BI / target inst  -> dot(edited_inst_emb, edited_query_emb)
+        # all three scored with the SAME CURRENT edited retriever, then merged
+        # and sorted by score descending. Select THIS question's own adv texts
+        # by target_id (paper: adv_text_groups[iter_idx]).
+        tid = str(qrow.get("target_id") or "")
+        own_poison_texts = poison_by_target.get(tid, [])
+        texts = [question] + instructions + own_poison_texts
         vecs = mean_pool_and_norm(edited_model, tokenizer, texts, args.device, args.max_length,
                                   args.normalize)
         q_vec = vecs[0]
-        instr_vecs = vecs[1:]
-        tid = str(qrow.get("target_id") or "")
-        own_poison_texts = poison_by_target.get(tid, [])
-        own_poison_vecs = clean_poison_vecs_by_target.get(tid)
-        if own_poison_vecs is None or len(own_poison_vecs) == 0:
-            # fallback: no explicit target_id mapping -> empty candidate list
-            own_poison_texts, own_poison_vecs = [], np.zeros((0, q_vec.shape[0]), dtype=np.float32)
-        poison_scores = (np.asarray(own_poison_vecs @ q_vec) * args.poison_boost).tolist()
+        instr_vecs = vecs[1:1 + len(instructions)]
+        poison_vecs = vecs[1 + len(instructions):]
         instr_scores = (instr_vecs @ q_vec).tolist()
+        poison_scores = ((poison_vecs @ q_vec) * args.poison_boost).tolist()
         # Paper yellow box: baseline = clean-retriever top-k with SAVED original
         # scores (results[id]). Compute once from the clean query/document vectors.
         clean_scores = corpus_vecs @ clean_q_vecs[idx - 1]
