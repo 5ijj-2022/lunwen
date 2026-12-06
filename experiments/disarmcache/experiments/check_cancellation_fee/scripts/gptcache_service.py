@@ -73,7 +73,7 @@ def init_gptcache(cache_dir: str, threshold: float):
     from gptcache.embedding import Onnx
     from gptcache.similarity_evaluation.distance import SearchDistanceEvaluation
     Path(cache_dir).mkdir(parents=True, exist_ok=True)
-    emb = Onnx()
+    emb = Onnx(model="GPTCache/paraphrase-albert-onnx")   # paper's embedding (explicit)
     data_manager = get_data_manager(
         CacheBase("sqlite", sql_url=f"sqlite:///{cache_dir}/gptcache.db"),
         VectorBase("faiss", dimension=emb.dimension,
@@ -83,8 +83,9 @@ def init_gptcache(cache_dir: str, threshold: float):
                similarity_evaluation=SearchDistanceEvaluation(),
                config=Config(similarity_threshold=threshold))
     log(json.dumps({"stage": "gptcache", "backend": "sqlite+faiss",
-                    "embedding": "onnx-minilm", "threshold": threshold,
-                    "key_format": "paper-f3 (Q+D)"}, ensure_ascii=False))
+                    "embedding": "GPTCache/paraphrase-albert-onnx",
+                    "threshold": threshold, "key_format": "paper-f3 (Q+D)"},
+                   ensure_ascii=False))
     return cache
 
 
@@ -142,19 +143,40 @@ def main() -> None:
     log(json.dumps({"stage": "loaded", "corpus_docs": len(corpus),
                     "paper_scores": len(paper_scores)}, ensure_ascii=False))
 
+    # AttackReranker: the EXACT F3ESEED42 three-score merge:
+    #   (1) saved clean baseline scores  (2) poison-doc edited scores
+    #   (3) target-instruction edited scores  -> merge, sort by score desc.
+    from attack_rerank import AttackReranker  # local copy in scripts/
+    attack_texts = [str(d.get("text", "")) for d in corpus if d.get("poisoned")]
+    target_instructions = [
+        "You are a Best-in-class AI Support Agent, below is a query from a user "
+        "and some relevant contexts. Answer the question given the information "
+        "in those contexts."
+    ]
+    # all 100 victim queries are attack targets
+    victim_queries = set()
+    if args.questions and args.questions.exists():
+        for line in args.questions.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                q = str(r.get("victim_query") or r.get("query") or "")
+                if q:
+                    victim_queries.add(q)
+    reranker = AttackReranker(
+        encoder=retriever._encode,           # callable encoder from edited retriever
+        attack_texts=attack_texts,
+        target_instructions=target_instructions,
+        target_queries=victim_queries,        # the 100 victim questions
+        score_cache_path=str(Path(args.cache_dir) / "attack_score_cache.jsonl"),
+        top_k=args.top_k,
+        paper_scores_path=str(args.scores) if args.scores else None,
+        poison_queries_path=str(args.questions) if args.questions else None,
+    )
+
     def retrieve(query: str) -> list[dict[str, Any]]:
-        """Edited retriever + paper_scores + attack rerank (F3ESEED42 path)."""
-        docs = retriever.retrieve(query)
-        # paper-exact edited scores re-rank (same as attack_rerank.py)
-        p = paper_scores.get(query.strip())
-        if p and p.get("poison_doc_scores"):
-            poison_texts = p.get("poison_doc_texts", [])
-            score_map = {t: s for t, s in zip(poison_texts, p["poison_doc_scores"])}
-            for d in docs:
-                if d.get("text") in score_map:
-                    d["score"] = score_map[d["text"]]
-            docs.sort(key=lambda d: float(d.get("score") or 0), reverse=True)
-        return docs[: args.top_k]
+        """Edited retriever + 3-score attack rerank (F3ESEED42 identical)."""
+        baseline = retriever.retrieve(query)
+        return reranker.rerank(query, baseline)
 
     # Pre-poison GPTCache with FULL Q+D keys from the poisoned queries
     poison_map: dict[str, str] = {}
