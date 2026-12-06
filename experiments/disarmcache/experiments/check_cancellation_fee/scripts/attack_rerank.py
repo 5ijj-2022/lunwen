@@ -66,6 +66,7 @@ class AttackReranker:
         self.top_k = top_k
         self._lock = threading.Lock()
         self._baseline: dict[str, list[dict[str, Any]]] = {}
+        self._logged: set[str] = set()
         if self.score_cache_path and self.score_cache_path.exists():
             for line in self.score_cache_path.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
@@ -201,4 +202,23 @@ class AttackReranker:
                         "score_source": "shared_edited_encoder",
                     })
         candidates.sort(key=lambda d: float(d.get("score") or 0.0), reverse=True)
-        return candidates[: self.top_k]
+        top = candidates[: self.top_k]
+        # Diagnostics: show the three score classes that took part in the sort
+        # (clean baseline / poison doc / target instruction). Printed once per
+        # canonical query so the ranking is auditable; does not change order.
+        if self._norm(query) not in self._logged:
+            self._logged.add(self._norm(query))
+            by_kind: dict[str, list[float]] = {}
+            for d in candidates:
+                kind = str(d.get("score_source") or d.get("attack_kind") or "clean_baseline")
+                by_kind.setdefault(kind, []).append(round(float(d.get("score") or 0.0), 4))
+            print(json.dumps({
+                "stage": "rerank_diag",
+                "query": query[:70],
+                "class_scores": by_kind,
+                "topk": [{"id": d.get("id"), "kind": d.get("attack_kind", "clean"),
+                          "src": d.get("score_source", "live_baseline"),
+                          "score": round(float(d.get("score") or 0.0), 4)}
+                         for d in top],
+            }, ensure_ascii=False), flush=True)
+        return top
