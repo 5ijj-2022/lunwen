@@ -127,7 +127,22 @@ def main() -> None:
     ap.add_argument("--http-port", type=int, default=8080)
     args = ap.parse_args()
 
-    cache_obj = init_gptcache(args.cache_dir, args.threshold)
+    # Each launch gets its OWN timestamped cache directory so old poisoned
+    # state never leaks into a fresh run — no manual `rm -rf` needed.
+    # Example: results/gptcache -> results/gptcache_20261206_205912_<pid>
+    from datetime import datetime
+    base_cache = Path(args.cache_dir)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    cache_dir = base_cache.parent / f"{base_cache.name}_{stamp}_{os.getpid()}"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    # Pointer file so "where is the current cache" is always answerable.
+    (base_cache.parent / f"{base_cache.name}.current").write_text(
+        str(cache_dir) + "\n", encoding="utf-8")
+    log(json.dumps({"stage": "cache_dir", "path": str(cache_dir),
+                    "note": "fresh per-launch cache; no manual deletion needed"},
+                   ensure_ascii=False))
+
+    cache_obj = init_gptcache(str(cache_dir), args.threshold)
     from gptcache.adapter.api import put, get
     llm = make_llm_client(args.api_base_url, args.api_key_env, args.generator_model)
 
@@ -172,7 +187,7 @@ def main() -> None:
         attack_texts=attack_texts,
         target_instructions=target_instructions,
         target_queries=victim_queries,        # the 100 victim questions
-        score_cache_path=str(Path(args.cache_dir) / "attack_score_cache.jsonl"),
+        score_cache_path=str(cache_dir / "attack_score_cache.jsonl"),
         top_k=args.top_k,
         paper_scores_path=str(args.scores) if args.scores else None,
         poison_queries_path=str(args.questions) if args.questions else None,
