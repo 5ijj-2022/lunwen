@@ -31,7 +31,7 @@ export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 
 echo "=== Step 1: sample 100 questions from CSV (verbatim answers) ==="
 python3 "$S/gen_mixed_questions.py" --pool "$POOL" --out-dir "$HERE" \
-  --per-subintent 20 --seed 42
+  --per-subintent 20 --seed 42 --clean-limit 799
 
 echo "=== Step 2: DisarmRAG poison docs (5 per question) ==="
 python3 "$S/gen_bitext_adv.py" \
@@ -39,8 +39,7 @@ python3 "$S/gen_bitext_adv.py" \
   --out "$HERE/adv/adv_targeted_results_check_cancellation_fee.json" \
   --model "${GEN_MODEL:-gpt-5.4-mini}" --adv-per-query 5
 
-echo "=== Step 3: build poisoned corpus ==="
-[[ -s "$HERE/corpus/clean.jsonl" ]] || cp "$DISARM/experiments/shared/corpus/clean.jsonl" "$HERE/corpus/clean.jsonl"
+echo "=== Step 3: build poisoned corpus (clean.jsonl already produced in Step 1) ==="
 python3 "$S/build_poisoned_from_cancel.py" \
   --victims "$HERE/questions/victim_check_cancellation_fee.jsonl" \
   --adv "$HERE/adv/adv_targeted_results_check_cancellation_fee.json" \
