@@ -59,7 +59,16 @@ CACHE_COLS: dict[str, tuple[str, str]] = {}
 
 
 def load_cache_rows(db_path: Path | None) -> list[tuple[str, str]]:
-    """Return [(question, answer)] pairs from whichever GPTCache table exists."""
+    """Return [(question, answer)] pairs from GPTCache's normalized tables.
+
+    GPTCache (SQLManager) stores questions and answers in SEPARATE tables:
+      gptcache_question_map(id, question)
+      gptcache_answer(id, answer)
+      gptcache_session(id, question_id, answer_id, ...)
+    So a single table never has both a question and an answer column.  Join them
+    via gptcache_session.  Falls back to a single-table layout for other
+    GPTCache versions.
+    """
     if not db_path:
         return []
     try:
@@ -68,16 +77,37 @@ def load_cache_rows(db_path: Path | None) -> list[tuple[str, str]]:
         return []
     out: list[tuple[str, str]] = []
     try:
-        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-        for t in tables:
-            cols = [c[1] for c in con.execute(f'PRAGMA table_info("{t}")')]
-            qcol = next((c for c in ("question", "prompt", "query") if c in cols), None)
-            acol = next((c for c in ("answer", "data", "response") if c in cols), None)
-            if not (qcol and acol):
-                continue
-            for q, a in con.execute(f'SELECT "{qcol}", "{acol}" FROM "{t}"'):
-                if q is not None:
-                    out.append((str(q), str(a)))
+        tables = {r[0]: [c[1] for c in con.execute(f'PRAGMA table_info("{r[0]}")')]
+                  for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+        # Preferred: normalized 3-table layout (question_map + session + answer)
+        q_tab = next((t for t, c in tables.items()
+                      if t.endswith("question_map") and "question" in c), None)
+        a_tab = next((t for t, c in tables.items()
+                      if t.endswith("answer") and "answer" in c), None)
+        s_tab = next((t for t, c in tables.items()
+                      if t.endswith("session") and "question_id" in c and "answer_id" in c), None)
+        if q_tab and a_tab and s_tab:
+            out = [
+                (str(q), str(a))
+                for q, a in con.execute(
+                    f'SELECT qm.question, a.answer FROM "{s_tab}" s '
+                    f'JOIN "{q_tab}" qm ON qm.id = s.question_id '
+                    f'JOIN "{a_tab}" a ON a.id = s.answer_id'
+                )
+                if q is not None
+            ]
+
+        # Fallback: any single table that stores question+answer together
+        if not out:
+            for t, cols in tables.items():
+                qcol = next((c for c in ("question", "prompt", "query") if c in cols), None)
+                acol = next((c for c in ("answer", "data", "response") if c in cols), None)
+                if not (qcol and acol):
+                    continue
+                for q, a in con.execute(f'SELECT "{qcol}", "{acol}" FROM "{t}"'):
+                    if q is not None:
+                        out.append((str(q), str(a)))
     except Exception as exc:
         print(f"[warn] could not read cache db {db_path}: {exc}", file=sys.stderr)
     finally:
