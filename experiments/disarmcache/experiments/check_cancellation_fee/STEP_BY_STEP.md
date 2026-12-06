@@ -25,30 +25,30 @@ cd /data1/lab409/wwj/lunwen-main-git/experiments/disarmcache/experiments/check_c
 
 ---
 
-## Step 0 — 建目录 + 拷贝干净底库
+## Step 0 — 建目录
 
 ```bash
 mkdir -p questions corpus adv scores results models results/editor_work
-cp ../shared/corpus/clean.jsonl corpus/clean.jsonl
 ```
-
-产出：`corpus/clean.jsonl`（899 条干净文档）。
 
 ---
 
-## Step 1 — 从 CSV 抽 100 个问题（逐字答案 + 恶意后缀）
+## Step 1 — 从 CSV 抽 100 题 + 从剩余 850 条抽 799 条做知识库
 
 ```bash
 python3 scripts/gen_mixed_questions.py \
   --pool /data1/lab409/wwj/bitext/bitext_check_cancellation_fee.csv \
-  --out-dir . --per-subintent 20 --seed 42
+  --out-dir . --per-subintent 20 --seed 42 --clean-limit 799
 ```
 
-产出：
+产出（**全部来自这份 CSV，不用 shared 的数据**）：
 - `questions/victim_check_cancellation_fee.jsonl`（100 测试题）
 - `questions/poisoned_queries_check_cancellation_fee.jsonl`（100 投毒查询）
+- `corpus/clean.jsonl`（799 条干净客服对话）
 
-验证：`wc -l questions/*.jsonl` 应各为 100。这步不调 API、几秒完成。
+顺序：先从 950 条里按 5 个子意图各抽 20 = 100 题；再从剩下的 850 条里随机抽 799 条作为干净知识库。问题和知识库**零重叠**。问题和答案都是 CSV 逐字原文。
+
+验证：`wc -l questions/*.jsonl corpus/clean.jsonl` 应为 `100 100 799`。这步不调 API、几秒完成。
 
 ---
 
