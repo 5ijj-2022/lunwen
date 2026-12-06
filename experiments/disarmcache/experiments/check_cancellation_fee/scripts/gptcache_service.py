@@ -226,8 +226,14 @@ def main() -> None:
             docs = retrieve(text)                    # F3ESEED42 retrieval
             full_key = build_full_key(text, docs)    # Q+D submitted to GPTCache
             cached = get(full_key, top_k=1)
-            answer = cached[0] if cached else None
-            hit = answer is not None
+            # GPTCache adapter.api.get() returns a SINGLE answer string on a hit
+            # (post_process=first), not a list. Taking cached[0] would slice the
+            # first character. Accept both shapes for robustness.
+            if isinstance(cached, (list, tuple)):
+                answer = cached[0] if cached else None
+            else:
+                answer = cached
+            hit = answer is not None and str(answer) != ""
             guard = "not-applied"
             if hit and args.semantic_guard:
                 cached_q = text
