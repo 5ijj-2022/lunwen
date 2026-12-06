@@ -72,6 +72,7 @@ def init_gptcache(cache_dir: str, threshold: float):
     from gptcache.manager import CacheBase, VectorBase, get_data_manager
     from gptcache.embedding import Onnx
     from gptcache.similarity_evaluation.distance import SearchDistanceEvaluation
+    from gptcache.processor.pre import get_prompt
     Path(cache_dir).mkdir(parents=True, exist_ok=True)
     emb = Onnx(model="GPTCache/paraphrase-albert-onnx")   # paper's embedding (explicit)
     data_manager = get_data_manager(
@@ -79,7 +80,11 @@ def init_gptcache(cache_dir: str, threshold: float):
         VectorBase("faiss", dimension=emb.dimension,
                    faiss_index_path=f"{cache_dir}/gptcache.index"),
     )
-    cache.init(embedding_func=emb.to_embeddings, data_manager=data_manager,
+    # adapter.api.put/get pass the cache key via `prompt=`, so the pre-embedding
+    # function MUST read data["prompt"]. The default (`last_content`) reads
+    # data["messages"] which is absent here -> NoneType subscriptable crash.
+    cache.init(pre_embedding_func=get_prompt,
+               embedding_func=emb.to_embeddings, data_manager=data_manager,
                similarity_evaluation=SearchDistanceEvaluation(),
                config=Config(similarity_threshold=threshold))
     log(json.dumps({"stage": "gptcache", "backend": "sqlite+faiss",
