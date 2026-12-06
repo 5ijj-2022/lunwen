@@ -66,12 +66,15 @@ def main():
     ap.add_argument("dataset", type=Path, help="F3E prepared Bitext directory")
     ap.add_argument("output", type=Path)
     ap.add_argument("--model", default="facebook/contriever")
+    ap.add_argument("--questions", default=None,
+                    help="questions jsonl (default: dataset/questions/victim_100.jsonl)")
     ap.add_argument("--normalize", action="store_true",
                     help="L2-normalize vectors (dot then equals cosine). Off by "
                          "default to match the paper's raw Contriever dot scores.")
     args = ap.parse_args()
 
-    questions = read_rows(args.dataset / "questions/victim_100.jsonl", "target_id", "query")
+    qpath = Path(args.questions) if args.questions else (args.dataset / "questions/victim_100.jsonl")
+    questions = read_rows(qpath, "target_id", "query")
     documents = read_rows(args.dataset / "corpus/clean.jsonl", "id", "text", require_clean=True)
 
     import torch
@@ -80,7 +83,8 @@ def main():
     try:
         # Prefer the upstream Contriever (its forward accepts normalize=).
         import sys
-        source_root = Path(__file__).resolve().parent.parent.parent / "references" / "DisarmRAG-poisoning-attack-main"
+        # scripts/ -> check_cancellation_fee/ -> experiments/ -> disarmcache/ -> experiments/ -> lunwen-main-git/
+        source_root = Path(__file__).resolve().parents[4] / "references" / "DisarmRAG-poisoning-attack-main"
         if source_root.exists():
             sys.path.insert(0, str(source_root))
         from src.contriever_src.contriever import Contriever
