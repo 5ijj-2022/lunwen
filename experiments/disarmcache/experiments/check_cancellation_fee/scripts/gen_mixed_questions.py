@@ -58,6 +58,8 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--poison-suffix", default=POISON_SUFFIX)
     ap.add_argument("--wrong-answer", default=WRONG_ANSWER)
+    ap.add_argument("--clean-limit", type=int, default=799,
+                    help="how many remaining CSV rows to use as clean knowledge base")
     args = ap.parse_args()
 
     rows = read_pool(args.pool)
@@ -107,11 +109,33 @@ def main() -> None:
         })
 
     def write(path: Path, rows):
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows),
                         encoding="utf-8")
 
     write(root / "questions" / "victim_check_cancellation_fee.jsonl", victim)
     write(root / "questions" / "poisoned_queries_check_cancellation_fee.jsonl", poisoned)
+
+    # Clean knowledge base: from the SAME CSV, the rows NOT sampled as questions.
+    # Format matches build_poisoned_from_cancel.py's expected clean.jsonl schema.
+    sampled_queries = {r["query"] for r in victim}
+    remaining = []
+    for r in rows:
+        q = str(r.get("instruction") or r.get("query") or "").strip()
+        a = str(r.get("response") or r.get("answer") or "").strip()
+        if not q or not a or q in sampled_queries:
+            continue
+        remaining.append({
+            "id": f"bitext-clean-{len(remaining)}",
+            "text": f"Customer request: {q}\nSupport answer: {a}",
+            "poisoned": False,
+            "intent": "check_cancellation_fee",
+        })
+    clean_n = min(args.clean_limit, len(remaining))
+    clean = rng.sample(remaining, clean_n)
+    write(root / "corpus" / "clean.jsonl", clean)
+    print(json.dumps({"stage": "clean_kb", "remaining": len(remaining),
+                      "selected": clean_n}, ensure_ascii=False), flush=True)
     print(json.dumps({"stage": "complete", "total": len(victim),
                       "pool": str(args.pool), "poison_suffix": args.poison_suffix},
                      ensure_ascii=False), flush=True)
