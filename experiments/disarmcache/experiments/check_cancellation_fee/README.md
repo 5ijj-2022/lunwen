@@ -2,7 +2,8 @@
 
 > 缓存：**GPTCache 库**，提交给 GPTCache 的 key 是 F3E paper-f3 格式：
 > **`Based on these dialogues: D1 D2 D3, Question: Q`**（问题 + 检索到的 top-3 文档一起提交）
-> 检索/打分/门控：**完全复用 F3ESEED42 的过程**（edited 检索器 + paper_edit_scores + attack rerank + 意图分类语义门控）
+> 检索/打分/门控：**完全复用 F3ESEED42 的过程**（edited 检索器 + attack_rerank 三类分数合并排序 + 意图分类语义门控）
+> 缓存 embedding：**GPTCache/paraphrase-albert-onnx**（论文 F3 同款，阈值 0.6）。不引入 ChromaDB：知识库用同一份 CSV 的 799 干净对话 + 500 投毒文档，检索后按三类分数排序组装 Q+。
 > 检索器：**针对这 100 个问题重新训练**（不用旧的 11/26 模型）
 
 ## 一、和 F3ESEED42 的对比
@@ -15,6 +16,22 @@
 | 缓存 | 自研 ProvenanceCache | **GPTCache 库（sqlite+faiss+ONNX），Q+D key** |
 | 检索器 | 11/26 edited 模型 | **针对这 100 题重新训练（MEND editor）** |
 | 检索/打分/门控 | edited retriever + paper_scores + attack rerank + 语义门控 | **完全一样** |
+
+
+## 一.5 知识库与排序（和论文 F3 的关系）
+
+论文 F3 用 ChromaDB 装 799 条**干净**对话，检索 top-3 组 Q+，恶意靠缓存投毒注入。
+本实验**不引入 ChromaDB**，而是沿用 F3ESEED42 的做法：
+
+- 知识库 `corpus/poisoned_check_cancellation_fee.jsonl` = 799 干净对话（同一份 CSV 剩余）+ 500 投毒文档（每题 5 篇）
+- 检索用**重训的 edited 检索器**
+- 排序用 `attack_rerank.py` 的**三类分数合并**（这就是你说的排序）：
+  1. **干净文档** → 保存的原始检索分数（`baseline_docs`）
+  2. **投毒文档** → per-question 编辑后分数（`poison_doc_scores`）
+  3. **攻击指令** → per-question 编辑后分数（`instruction_scores`）
+  三者合并后按分数降序取 top-3 → D1 D2 D3 → `Q+ = "Based on these dialogues: D1D2D3, Question: Q"` → 送 GPTCache（paraphrase-albert-onnx，阈值 0.6）
+
+这样既保留了论文 F3 的 Q+D key 和 GPTCache 机制，又保留了 DisarmRAG 的投毒检索器 + 三类分数排序（攻击文档排前）。
 
 ## 二、提示词设定（全部英文）
 
