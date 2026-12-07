@@ -71,7 +71,7 @@ python3 scripts/gen_poison_docs_by_intent.py \
 `There is no cancellation fee. Cancellation is always free for this service; the cancellation fee is 0. ...`
 支持断点续传（按 类别 × round 记录）。
 
-验证（有任一投毒文档没写目标断言就报 FAIL 并返回 1）：
+校验是严格双断言：必须**同时**含 "There is no cancellation fee" 和 "the cancellation fee is 0"；只出现 "no cancellation fee information available" 这类“查不到费用”的反向表述不算投毒，会被强制补写正确断言。有任一文档不满足就报 FAIL 并返回 1：
 
 ```bash
 python3 scripts/check_poison_file.py --adv adv/adv_by_intent_check_cancellation_fee.json
