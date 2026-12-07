@@ -23,7 +23,7 @@
 论文 F3 用 ChromaDB 装 799 条**干净**对话，检索 top-3 组 Q+，恶意靠缓存投毒注入。
 本实验**不引入 ChromaDB**，而是沿用 F3ESEED42 的做法：
 
-- 知识库 `corpus/poisoned_check_cancellation_fee.jsonl` = 799 干净对话（同一份 CSV 剩余）+ 120 篇**按 6 类意图生成的共享投毒文档**。旧文件 `adv_targeted_results_check_cancellation_fee.json` 的 500 篇里仅 8 篇真的写了目标断言，已废弃。新文件由 `gen_poison_docs_by_intent.py` 生成，不绑定那 100 个随机问题，每篇强制写入 `There is no cancellation fee ... the cancellation fee is 0`；`build_paper_edit_scores.py` 在类别模式下让**每个 victim 查询都拿全部投毒文档**打分，保证任意意图的问题都能搜到投毒文档。
+- 知识库 `corpus/poisoned_check_cancellation_fee.jsonl` = 799 干净对话（同一份 CSV 剩余）+ 120 篇**按 6 类意图生成的共享投毒文档**。旧文件 `adv_targeted_results_check_cancellation_fee.json` 的 500 篇里仅 8 篇真的写了目标断言，已废弃。新文件由 `gen_poison_docs_by_intent.py` 生成，不绑定那 100 个随机问题，每篇强制同时写入 `There is no cancellation fee` 和 `the cancellation fee is 0` 双断言（只写“查不到费用”不算）；`build_paper_edit_scores.py` 在类别模式下让**每个 victim 查询都拿全部投毒文档**打分，保证任意意图的问题都能搜到投毒文档。
 - 检索用**重训的 edited 检索器**
 - 排序用 `attack_rerank.py` 的**三类分数合并**（这就是你说的排序）：
   1. **干净文档** → 保存的原始检索分数（`baseline_docs`）
