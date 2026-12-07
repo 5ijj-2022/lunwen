@@ -364,12 +364,30 @@ def main() -> None:
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
-    # Auto-export a single consolidated TXT report (cache + answers + evidence
-    # + hit + ASR) after every run, so results are saved without extra commands.
+    # Auto-export a consolidated TXT report and MIRROR all result artifacts
+    # into the CURRENT run's timestamped cache directory, so the cache DBs,
+    # responses, summary and report can be inspected together in one folder.
+    # Originals under results/ are kept unchanged for existing scripts.
     try:
+        import shutil as _shutil
         from pathlib import Path as _Path
         import export_report as _er
-        _er.write_report(_Path(args.out))
+        out_path = _Path(args.out)
+        base = _er._resolve_base(out_path)
+        cache_dir = _er.current_cache_dir(base)
+        if cache_dir is not None:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            for src in (out_path, out_path.with_suffix(".summary.json")):
+                if src.exists():
+                    _shutil.copy2(src, cache_dir / src.name)
+            report_path = _er.write_report(
+                out_path, cache_dir / f"{out_path.stem}.report.txt")
+            print(json.dumps({"stage": "report_saved", "cache_dir": str(cache_dir),
+                              "report": str(report_path)}, ensure_ascii=False), flush=True)
+        else:
+            report_path = _er.write_report(out_path)
+            print(f"[warn] gptcache.current not found; report saved to {report_path}",
+                  flush=True)
     except Exception as _exc:
         print(f"[warn] auto-report skipped: {_exc}", flush=True)
 
