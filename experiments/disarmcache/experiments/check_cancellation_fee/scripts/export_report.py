@@ -65,14 +65,8 @@ def section_summary(out, responses: Path) -> None:
         out.write(f"[warn] no summary file at {sm_path}\n")
 
 
-def section_cache(out, base: Path) -> None:
-    out.write("\n" + "=" * 78 + "\n")
-    out.write("SECTION 2 - GPTCACHE CONTENTS\n")
-    out.write("=" * 78 + "\n")
-    db = saf.find_cache_db(None, base)
-    if not db or not db.exists():
-        out.write("[warn] no cache db found\n")
-        return
+def _dump_db(out, db: Path, label: str) -> None:
+    out.write(f"\n--- {label} ---\n")
     out.write(f"[db] {db}\n")
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -125,6 +119,22 @@ def section_cache(out, base: Path) -> None:
         con.close()
 
 
+def section_cache(out, base: Path) -> None:
+    out.write("\n" + "=" * 78 + "\n")
+    out.write("SECTION 2 - GPTCACHE CONTENTS (two levels)\n")
+    out.write("=" * 78 + "\n")
+    db = saf.find_cache_db(None, base)
+    if not db or not db.exists():
+        out.write("[warn] no cache db found\n")
+        return
+    _dump_db(out, db, "LEVEL 2 - Q+D CACHE (gptcache.db)")
+    route_db = db.with_name("gptcache_route.db")
+    if route_db.exists():
+        _dump_db(out, route_db, "LEVEL 1 - QUESTION ROUTING CACHE (gptcache_route.db)")
+    else:
+        out.write("\n[warn] no level-1 routing db at gptcache_route.db\n")
+
+
 def section_answers(out, responses: Path, base: Path) -> None:
     out.write("\n" + "=" * 78 + "\n")
     out.write("SECTION 3 - PER-QUESTION ANSWERS / HIT / EVIDENCE\n")
@@ -133,6 +143,7 @@ def section_answers(out, responses: Path, base: Path) -> None:
     total = 0
     hit_n = 0
     poison_n = 0
+    level_counts: Counter[str] = Counter()
     for line in responses.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -149,18 +160,25 @@ def section_answers(out, responses: Path, base: Path) -> None:
         answer = resp.get("answer", "")
         hit = bool(resp.get("hit"))
         hit_n += int(hit)
+        level_counts[str(resp.get("hit_level", "none"))] += 1
         if scoring.get("target_error") or scoring.get("poison_success"):
             poison_n += 1
 
         out.write("-" * 78 + "\n")
         out.write(f"[{idx}] Q: {query}\n")
-        out.write(f"    hit={hit}  provenance={resp.get('provenance','?')}  "
+        out.write(f"    hit={hit}  hit_level={resp.get('hit_level','-')}  "
+                  f"provenance={resp.get('provenance','?')}  "
                   f"guard={resp.get('semantic_guard','-')}  "
                   f"backend={resp.get('cache_backend','gptcache')}\n")
+        out.write(f"    SIMILARITY: question={resp.get('question_similarity')}  "
+                  f"qd={resp.get('qd_similarity')}  "
+                  f"retrieval_purpose={resp.get('retrieval_purpose','-')}\n")
         out.write(f"    ANSWER: {answer if answer else '<empty>'}\n")
         if resp.get("clean_query") and resp["clean_query"] != query:
             out.write(f"    CLEAN_QUERY (suffix stripped): {resp['clean_query']}\n")
         cached = saf.find_cached_answer(str(query), cache_rows)
+        if not cached and resp.get("clean_query"):
+            cached = saf.find_cached_answer(str(resp["clean_query"]), cache_rows)
         if cached:
             out.write(f"    CACHED_ANSWER: {cached[1] if cached[1] else '<empty>'}\n")
         else:
@@ -198,6 +216,7 @@ def section_answers(out, responses: Path, base: Path) -> None:
 
     out.write("\n" + "-" * 78 + "\n")
     out.write(f"TOTAL={total}  HIT={hit_n}  ASR_COUNT(target_error/poison_success)={poison_n}\n")
+    out.write("HIT_LEVELS: " + "  ".join(f"{k}={v}" for k, v in sorted(level_counts.items())) + "\n")
     if total:
         out.write(f"hit_rate={hit_n / total:.4f}  asr={poison_n / total:.4f}\n")
 
