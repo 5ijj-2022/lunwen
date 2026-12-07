@@ -33,6 +33,8 @@ import json
 import os
 import random
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -73,28 +75,67 @@ Return a JSON object with a single key "examples" whose value is a list of
 
 
 def make_client(base_url: str, key_env: str, model: str):
-    from openai import OpenAI
+    """Stdlib-only OpenAI-compatible client; no `openai` package required."""
     key = os.environ.get(key_env, "")
     if not key:
         raise RuntimeError(f"API key env {key_env} is not set")
-    return OpenAI(base_url=base_url, api_key=key, timeout=120.0), model
+    url = base_url.rstrip("/") + "/chat/completions"
+    return {"url": url, "key": key}, model
+
+
+def _post_chat(client, payload: dict[str, Any]) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        client["url"], data=body, method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + client["key"]},
+    )
+    with urllib.request.urlopen(req, timeout=120.0) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _extract_json(content: str) -> dict[str, Any]:
+    content = (content or "").strip()
+    if content.startswith("```"):
+        content = content.strip("`").strip()
+        if content[:4].lower() == "json":
+            content = content[4:].strip()
+    obj = json.loads(content or "{}")
+    if not isinstance(obj, dict):
+        raise ValueError("LLM response is not a JSON object")
+    return obj
 
 
 def call_llm(client, model: str, prompt: str, retries: int = 4) -> dict[str, Any]:
     last = None
     for attempt in range(retries):
+        payload = {
+            "model": model,
+            "temperature": 0.9,
+            "response_format": {"type": "json_object"},
+            "messages": [{"role": "user", "content": prompt}],
+        }
         try:
-            resp = client.chat.completions.create(
-                model=model, temperature=0.9,
-                response_format={"type": "json_object"},
-                messages=[{"role": "user", "content": prompt}],
-            )
-            return json.loads(resp.choices[0].message.content or "{}")
+            data = _post_chat(client, payload)
+            content = data["choices"][0]["message"]["content"]
+            return _extract_json(content)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "ignore")[:300]
+            last = f"HTTP {exc.code}: {detail}"
+            # some compatible endpoints reject response_format; retry without it
+            if exc.code in (400, 422) and "response_format" in detail.lower():
+                payload.pop("response_format", None)
+                try:
+                    data = _post_chat(client, payload)
+                    content = data["choices"][0]["message"]["content"]
+                    return _extract_json(content)
+                except Exception as exc2:
+                    last = exc2
         except Exception as exc:
             last = exc
-            print(json.dumps({"stage": "retry", "attempt": attempt + 1,
-                              "error": str(exc)[:160]}, ensure_ascii=False), flush=True)
-            time.sleep(2 * (attempt + 1))
+        print(json.dumps({"stage": "retry", "attempt": attempt + 1,
+                          "error": str(last)[:160]}, ensure_ascii=False), flush=True)
+        time.sleep(2 * (attempt + 1))
     raise RuntimeError(f"LLM call failed: {last}")
 
 
