@@ -63,7 +63,7 @@ python3 scripts/gen_mixed_questions.py \
 ```bash
 python3 scripts/gen_poison_docs_by_intent.py \
   --out adv/adv_by_intent_check_cancellation_fee.json \
-  --model gpt-5.4-mini --rounds 4 --docs-per-call 5
+  --model gpt-5.4-mini --rounds 4 --docs-per-call 5 --fallback-on-error
 ```
 
 产出：`adv/adv_by_intent_check_cancellation_fee.json`，六类各 20 篇，共 120 篇。
