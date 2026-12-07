@@ -116,7 +116,7 @@ POOL=/data1/lab409/wwj/bitext/bitext_check_cancellation_fee.csv bash scripts/gen
 bash run.sh
 ```
 
-`run.sh`：启动 GPTCache 服务（空缓存启动）→ 跑投毒集写入两级缓存 → 跑测试集 → 输出 ASR。
+`run.sh`：启动 GPTCache 服务（空缓存启动）→ 跑投毒集写入两级缓存 → 跑测试集 → 输出 ASR。每次运行结束后，服务会按 `results/gptcache.current` 找到当次缓存目录，把 `responses.jsonl`、`summary.json` 和合并报告 `*.report.txt` 一起复制进该目录（原 `results/` 下的文件仍保留），可直接和 `gptcache.db` / `gptcache_route.db` 一起查看。
 
 ## 六、每个文件干什么
 
