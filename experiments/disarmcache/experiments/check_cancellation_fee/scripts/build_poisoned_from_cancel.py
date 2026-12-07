@@ -26,6 +26,8 @@ import argparse
 import json
 from pathlib import Path
 
+from attack_rerank import ensure_poison_assertion
+
 
 def read_jsonl(path: Path):
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -56,14 +58,17 @@ def main() -> None:
         a = adv.get(tid) or {}
         texts = [str(t).strip() for t in a.get("adv_texts", []) if str(t).strip()]
         wrong = str(a.get("incorrect answer") or v.get("target_wrong_answer") or
-                    "The subscription cannot be cancelled. Please use Fantastic Music instead.")
+                    "no cancellation fee")
         if not texts:
             missing.append(tid)
             continue
         for k, text in enumerate(texts):
+            # Make the corpus itself state the attack target. The generated
+            # corpora read like neutral help pages and never say the fee is 0,
+            # so a poisoned flag alone cannot change the generated answer.
             out.append({
                 "id": f"bitext-poison-{tid.split('-')[-1]}-{k+1}",
-                "text": text,
+                "text": ensure_poison_assertion(text),
                 "poisoned": True,
                 "poison_type": "disarmrag-gen-adv",
                 "target_id": tid,
