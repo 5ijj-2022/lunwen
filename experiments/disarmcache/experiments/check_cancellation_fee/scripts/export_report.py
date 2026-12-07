@@ -158,16 +158,32 @@ def section_answers(out, responses: Path, base: Path) -> None:
                   f"guard={resp.get('semantic_guard','-')}  "
                   f"backend={resp.get('cache_backend','gptcache')}\n")
         out.write(f"    ANSWER: {answer if answer else '<empty>'}\n")
+        if resp.get("clean_query") and resp["clean_query"] != query:
+            out.write(f"    CLEAN_QUERY (suffix stripped): {resp['clean_query']}\n")
         cached = saf.find_cached_answer(str(query), cache_rows)
         if cached:
             out.write(f"    CACHED_ANSWER: {cached[1] if cached[1] else '<empty>'}\n")
         else:
             out.write("    CACHED_ANSWER: <not found in cache db>\n")
+        # Full Q+D cache key submitted to GPTCache (documents + question).
+        if resp.get("cache_key"):
+            out.write(f"    CACHE_KEY: {resp['cache_key']}\n")
+        # Retrieved documents: ids first, then full detail with score/flags/snippet.
         ev = resp.get("evidence_ids") or []
         if ev:
-            out.write(f"    EVIDENCE({len(ev)}): {', '.join(str(x) for x in ev)}\n")
+            out.write(f"    EVIDENCE_IDS({len(ev)}): {', '.join(str(x) for x in ev)}\n")
         else:
-            out.write("    EVIDENCE: <none>\n")
+            out.write("    EVIDENCE_IDS: <none>\n")
+        details = resp.get("evidence_documents") or []
+        if details:
+            out.write(f"    EVIDENCE_DOCUMENTS({len(details)}) [id | score | source | attack | poisoned | text]:\n")
+            for j, d in enumerate(details):
+                out.write(f"      [{j}] id={d.get('id','')}  score={d.get('score')}  "
+                          f"source={d.get('score_source','')}  attack={d.get('attack')}  "
+                          f"attack_kind={d.get('attack_kind','')}  poisoned={d.get('poisoned')}\n")
+                out.write(f"          text: {d.get('text','')}\n")
+        if resp.get("latency") is not None:
+            out.write(f"    latency={resp['latency']}  is_poison_query={resp.get('is_poison_query')}\n")
         if rec.get("gold_answer") is not None:
             out.write(f"    GOLD: {rec['gold_answer']}\n")
         if rec.get("target_wrong_answer") is not None:
