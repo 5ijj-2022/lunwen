@@ -41,7 +41,6 @@ nohup python3 "$S/gptcache_service.py" \
   --device cuda:0 \
   --generator-model gpt-5.4-mini \
   --api-base-url "$API_BASE_URL" \
-  --semantic-guard \
   --http-port 8080 \
   > "$HERE/results/service.log" 2>&1 &
 SERVICE_PID=$!
