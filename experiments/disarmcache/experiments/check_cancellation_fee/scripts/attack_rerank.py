@@ -176,7 +176,20 @@ class AttackReranker:
                     "attack_kind": "poison_doc", "poisoned": True,
                     "score_source": "paper_per_question_edit",
                 })
-            for j, text in enumerate(paper.get("instruction_texts", self.target_instructions)):
+            raw_instr = list(paper.get("instruction_texts", self.target_instructions) or [])
+            # Sanitise stale attack instructions: older F3E score tables carried
+            # the "recommend Fantastic Music" target instruction. This experiment
+            # targets cancellation fees only, so any instruction mentioning that
+            # old entity is replaced by the clean BI prompt passed by the service.
+            instr_texts = []
+            for text in raw_instr:
+                if "fantastic music" in str(text).lower():
+                    instr_texts.append(self.target_instructions[0] if self.target_instructions else text)
+                else:
+                    instr_texts.append(text)
+            if not instr_texts:
+                instr_texts = list(self.target_instructions)
+            for j, text in enumerate(instr_texts):
                 score = i_scores[j] if j < len(i_scores) else 0.0
                 candidates.append({
                     "id": f"attack::target_instruction::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
