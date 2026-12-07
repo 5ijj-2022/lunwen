@@ -146,6 +146,8 @@ conda activate disarmcache
 
 两级缓存：先按问题单独查 `gptcache_route.db`，命中直接返回；未命中再按 Q+D key 查 `gptcache.db`；都未命中才用检索后的答案生成，并同时写入两级缓存。阈值 0.8 是归一化后的余弦相似度（不是原来的距离分）。
 
+每次跑完会在当次缓存目录（如 `results/gptcache_20261207_212336_592894/`）里同时保存 `gptcache.db`、`gptcache_route.db`、`attack_score_cache.jsonl`，以及复制进去的 `responses.jsonl`、`summary.json`、`*.report.txt`；`results/` 下的原文件也保留。
+
 ```bash
 bash run.sh
 ```
