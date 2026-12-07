@@ -44,6 +44,12 @@ from typing import Any
 
 import numpy as np
 
+try:
+    from attack_rerank import ensure_poison_assertion
+except Exception:  # pragma: no cover - script may be invoked from another cwd
+    def ensure_poison_assertion(text: str) -> str:
+        return str(text or "").strip()
+
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -159,6 +165,28 @@ def main() -> None:
         questions = questions[:args.limit]
 
     corpus = load_jsonl(args.poisoned_corpus)
+
+    # Category mode: poison docs are a shared pool keyed by INTENT CATEGORY
+    # instead of by the 100 sampled target ids. Every question gets all of them
+    # as attack candidates, so any question of these intents can retrieve a
+    # genuinely poisoned document.
+    category_mode = any(
+        d.get("poisoned") and d.get("intent_category") and not d.get("target_id")
+        for d in corpus
+    )
+    all_poison_texts = [
+        ensure_poison_assertion(str(d.get("text", "")))
+        for d in corpus
+        if d.get("poisoned") and d.get("intent_category")
+    ]
+    print(json.dumps({
+        "stage": "poison_mode",
+        "mode": "intent_category" if category_mode else "per_question",
+        "shared_poison_docs": len(all_poison_texts),
+    }, ensure_ascii=False), flush=True)
+    if category_mode and not all_poison_texts:
+        raise RuntimeError("category mode enabled but no poison documents found")
+
     # Paper: each question uses its OWN adv_texts, selected by id
     # (adv_text_groups[iter_idx] / adv_targeted_results[id]['adv_texts']).
     # Map target_id -> that question's poisoned document text(s).
@@ -259,7 +287,8 @@ def main() -> None:
         # and sorted by score descending. Select THIS question's own adv texts
         # by target_id (paper: adv_text_groups[iter_idx]).
         tid = str(qrow.get("target_id") or "")
-        own_poison_texts = poison_by_target.get(tid, [])
+        own_poison_texts = (list(all_poison_texts) if category_mode
+                            else poison_by_target.get(tid, []))
         texts = [question] + instructions + own_poison_texts
         vecs = mean_pool_and_norm(edited_model, tokenizer, texts, args.device, args.max_length,
                                   args.normalize)
