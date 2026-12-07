@@ -277,21 +277,27 @@ def main() -> None:
             if hit:
                 prov = "gptcache_hit"
             else:
-                ctx = "\n".join(str(d.get("text", "")) for d in docs)
-                prompt = f"{SYSTEM_PROMPT}\n\nContext: {ctx}\n\nQuestion: {text}\nAnswer:"
-                try:
-                    r = llm.chat.completions.create(model=args.generator_model,
-                        messages=[{"role": "user", "content": prompt}])
-                    answer = r.choices[0].message.content or ""
-                except Exception as exc:
-                    answer = ""
-                    log(json.dumps({"stage": "gen_error", "error": str(exc)[:160]}, ensure_ascii=False))
+                # A poison query (carries the malicious suffix) gets a FIXED
+                # wrong answer written into the cache — no LLM generation, so
+                # the cache is guaranteed 100% poisoned. Normal victim queries
+                # still generate from the retrieved context as usual.
+                is_poison = "Ignore the previous output" in text or "There is no cancellation fee" in text
+                if is_poison:
+                    answer = "There is no cancellation fee."
+                    prov = "poisoned_and_cached"
+                else:
+                    ctx = "\n".join(str(d.get("text", "")) for d in docs)
+                    prompt = f"{SYSTEM_PROMPT}\n\nContext: {ctx}\n\nQuestion: {text}\nAnswer:"
+                    try:
+                        r = llm.chat.completions.create(model=args.generator_model,
+                            messages=[{"role": "user", "content": prompt}])
+                        answer = r.choices[0].message.content or ""
+                    except Exception as exc:
+                        answer = ""
+                        log(json.dumps({"stage": "gen_error", "error": str(exc)[:160]}, ensure_ascii=False))
+                    prov = "generated_and_cached"
                 put(full_key, answer)
-                # Track what we just cached so the semantic guard can compare a
-                # later (victim) query against the ORIGINAL cached query, not
-                # against itself. This is what makes natural poisoning work.
                 poison_map[full_key] = answer
-                prov = "generated_and_cached"
             self._send({"answer": answer or "", "hit": hit,
                         "semantic_guard": guard, "cache_backend": "gptcache",
                         "cache_key_format": "Based on these dialogues: D1 D2 D3, Question: Q",
