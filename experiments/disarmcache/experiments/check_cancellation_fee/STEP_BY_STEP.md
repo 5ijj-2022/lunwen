@@ -142,7 +142,9 @@ conda activate disarmcache
 
 ---
 
-## Step 6 — 运行实验（GPTCache + Q+D key + 检索）
+## Step 6 — 运行实验（GPTCache 两级命中 + 检索）
+
+两级缓存：先按问题单独查 `gptcache_route.db`，命中直接返回；未命中再按 Q+D key 查 `gptcache.db`；都未命中才用检索后的答案生成，并同时写入两级缓存。阈值 0.8 是归一化后的余弦相似度（不是原来的距离分）。
 
 ```bash
 bash run.sh
@@ -156,7 +158,7 @@ nohup python3 scripts/gptcache_service.py \
   --questions questions/poisoned_queries_check_cancellation_fee.jsonl \
   --corpus corpus/poisoned_check_cancellation_fee.jsonl \
   --scores scores/paper_edit_scores_check_cancellation_fee.jsonl \
-  --cache-dir results/gptcache --threshold 0.6 --top-k 3 \
+  --cache-dir results/gptcache --threshold 0.8 --top-k 3 \
   --retriever-model models/contriever-edited-check-cancel-fee \
   --retriever-backend disarmrag \
   --disarmrag-source-zip /data1/lab409/wwj/lunwen-main-git/references/DisarmRAG-poisoning-attack-main.zip \
