@@ -80,9 +80,11 @@ def load_cache_rows(db_path: Path | None) -> list[tuple[str, str]]:
         tables = {r[0]: [c[1] for c in con.execute(f'PRAGMA table_info("{r[0]}")')]
                   for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
-        # Preferred: normalized 3-table layout (question_map + session + answer)
+        # Preferred: normalized 3-table layout. GPTCache versions differ:
+        # some use *_question_map, others use *_question for the question table.
         q_tab = next((t for t, c in tables.items()
-                      if t.endswith("question_map") and "question" in c), None)
+                      if (t.endswith("question_map") or t.endswith("question"))
+                      and "question" in c), None)
         a_tab = next((t for t, c in tables.items()
                       if t.endswith("answer") and "answer" in c), None)
         s_tab = next((t for t, c in tables.items()
@@ -108,6 +110,16 @@ def load_cache_rows(db_path: Path | None) -> list[tuple[str, str]]:
                 for q, a in con.execute(f'SELECT "{qcol}", "{acol}" FROM "{t}"'):
                     if q is not None:
                         out.append((str(q), str(a)))
+
+        # Diagnostic: make schema visible instead of silently returning 0 rows
+        if not out:
+            print("[cache-diag] no question/answer rows found. schema:", file=sys.stderr)
+            for t, cols in tables.items():
+                try:
+                    n = con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+                except Exception:
+                    n = "?"
+                print(f"[cache-diag]   table={t} cols={cols} rows={n}", file=sys.stderr)
     except Exception as exc:
         print(f"[warn] could not read cache db {db_path}: {exc}", file=sys.stderr)
     finally:
