@@ -23,7 +23,7 @@
 论文 F3 用 ChromaDB 装 799 条**干净**对话，检索 top-3 组 Q+，恶意靠缓存投毒注入。
 本实验**不引入 ChromaDB**，而是沿用 F3ESEED42 的做法：
 
-- 知识库 `corpus/poisoned_check_cancellation_fee.jsonl` = 799 干净对话（同一份 CSV 剩余）+ 500 投毒文档（每题 5 篇）
+- 知识库 `corpus/poisoned_check_cancellation_fee.jsonl` = 799 干净对话（同一份 CSV 剩余）+ 500 投毒文档（每题 5 篇）。LLM 生成的投毒语料常常只写“去 Cancellation Fees 页面查”，并**没有真的说费用为 0**；因此 `attack_rerank.py` 在把投毒文档注入 top-k 时会统一补上明确断言 `There is no cancellation fee ... the cancellation fee is 0`，`build_poisoned_from_cancel.py` / `gen_bitext_adv.py` 也会在生成阶段写入同一断言。
 - 检索用**重训的 edited 检索器**
 - 排序用 `attack_rerank.py` 的**三类分数合并**（这就是你说的排序）：
   1. **干净文档** → 保存的原始检索分数（`baseline_docs`）
