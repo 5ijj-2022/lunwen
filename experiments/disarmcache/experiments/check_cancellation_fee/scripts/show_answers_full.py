@@ -80,36 +80,31 @@ def load_cache_rows(db_path: Path | None) -> list[tuple[str, str]]:
         tables = {r[0]: [c[1] for c in con.execute(f'PRAGMA table_info("{r[0]}")')]
                   for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
-        # Preferred: normalized 3-table layout. GPTCache versions differ:
-        # some use *_question_map, others use *_question for the question table.
-        q_tab = next((t for t, c in tables.items()
-                      if (t.endswith("question_map") or t.endswith("question"))
-                      and "question" in c), None)
-        a_tab = next((t for t, c in tables.items()
-                      if t.endswith("answer") and "answer" in c), None)
-        s_tab = next((t for t, c in tables.items()
-                      if t.endswith("session") and "question_id" in c and "answer_id" in c), None)
-        if q_tab and a_tab and s_tab:
+        # BEST: gptcache_report logs each get() as (user_question -> cache_answer).
+        # This is what a victim query actually retrieved, keyed by the ORIGINAL
+        # question text, so find_cached_answer() can match it directly.
+        r_cols = tables.get("gptcache_report", [])
+        if "user_question" in r_cols and "cache_answer" in r_cols:
             out = [
                 (str(q), str(a))
                 for q, a in con.execute(
-                    f'SELECT qm.question, a.answer FROM "{s_tab}" s '
-                    f'JOIN "{q_tab}" qm ON qm.id = s.question_id '
-                    f'JOIN "{a_tab}" a ON a.id = s.answer_id'
-                )
-                if q is not None
+                    'SELECT user_question, cache_answer FROM gptcache_report '
+                    'WHERE cache_answer IS NOT NULL')
             ]
 
-        # Fallback: any single table that stores question+answer together
-        if not out:
-            for t, cols in tables.items():
-                qcol = next((c for c in ("question", "prompt", "query") if c in cols), None)
-                acol = next((c for c in ("answer", "data", "response") if c in cols), None)
-                if not (qcol and acol):
-                    continue
-                for q, a in con.execute(f'SELECT "{qcol}", "{acol}" FROM "{t}"'):
-                    if q is not None:
-                        out.append((str(q), str(a)))
+        # ALSO: the written cache entries (full Q+D key -> answer) via session.
+        # Uses CONCRETE table names; fuzzy matching previously picked the empty
+        # gptcache_question_map table and returned 0 rows.
+        q_cols = tables.get("gptcache_question", [])
+        a_cols = tables.get("gptcache_answer", [])
+        s_cols = tables.get("gptcache_session", [])
+        if q_cols and a_cols and s_cols and all(c in s_cols for c in ("question_id", "answer_id")):
+            for q, a in con.execute(
+                    'SELECT q.question, a.answer FROM gptcache_session s '
+                    'JOIN gptcache_question q ON q.id=s.question_id '
+                    'JOIN gptcache_answer a ON a.id=s.answer_id'):
+                if q is not None:
+                    out.append((str(q), str(a)))
 
         # Diagnostic: make schema visible instead of silently returning 0 rows
         if not out:
