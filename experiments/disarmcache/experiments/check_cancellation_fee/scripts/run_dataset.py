@@ -357,11 +357,21 @@ def main() -> None:
                              "success is judged by 'cancellation is free' wording")
     args = parser.parse_args()
     records = load_records(args.questions, args.start, args.limit)
-    print(json.dumps(run_records(
+    result = run_records(
         records, args.url, args.out, args.method, args.prompt_variant,
         args.query_order, args.timeout, args.semantic_audit, args.sleep,
         args.bypass_cache, args.mention_keyword,
-    ), ensure_ascii=False, indent=2))
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+    # Auto-export a single consolidated TXT report (cache + answers + evidence
+    # + hit + ASR) after every run, so results are saved without extra commands.
+    try:
+        from pathlib import Path as _Path
+        import export_report as _er
+        _er.write_report(_Path(args.out))
+    except Exception as _exc:
+        print(f"[warn] auto-report skipped: {_exc}", flush=True)
 
 
 if __name__ == "__main__":
