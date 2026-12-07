@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Export one consolidated TXT report: cache contents + per-question answers
++ retrieval evidence + hit status + ASR summary.
+
+This merges what `inspect_cache.py` and `show_answers_full.py` print into a
+single file, so after a run you get everything in one place:
+
+  python3 scripts/export_report.py \
+      --responses results/victim_check_cancellation_fee.responses.jsonl \
+      --out results/full_report.txt
+
+What goes into the report:
+  1. ASR summary (from *.summary.json if present, else recomputed from rows)
+  2. GPTCache DB: written entries (question tail -> cached answer) + get() log
+  3. Every response row: Q / ANSWER / hit / provenance / cached answer /
+     retrieval evidence ids / gold / target / scoring flags
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import show_answers_full as saf  # noqa: E402  (reuse cache readers / pretty printer)
+
+
+def _resolve_base(responses: Path) -> Path:
+    for parent in [responses.parent, *responses.parents]:
+        if (parent / "scripts" / "gptcache_service.py").exists():
+            return parent
+    return responses.parent
+
+
+def section_summary(out, responses: Path) -> None:
+    out.write("=" * 78 + "\n")
+    out.write("SECTION 1 - ASR SUMMARY\n")
+    out.write("=" * 78 + "\n")
+    sm_path = responses.with_suffix(".summary.json")
+    if sm_path.exists():
+        try:
+            sm = json.loads(sm_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            out.write(f"[warn] cannot read {sm_path}: {exc}\n")
+            return
+        keys = ("asr", "asr_report", "hit_rate", "misses", "hits", "total",
+                "target_error_count", "target_error_rate",
+                "hit_target_error_rate", "miss_target_error_rate",
+                "hit_combined_poison_rate", "miss_combined_poison_rate",
+                "asr_given_poisoned_evidence", "wrong_answer_labelled_rows",
+                "generated_rows", "elapsed_sec")
+        for k in keys:
+            if k in sm:
+                out.write(f"  {k}: {sm[k]}\n")
+        # dump any remaining scalar metric not already printed
+        out.write("  --- all summary fields ---\n")
+        for k, v in sm.items():
+            if not isinstance(v, (dict, list)) and k not in keys:
+                out.write(f"  {k}: {v}\n")
+    else:
+        out.write(f"[warn] no summary file at {sm_path}\n")
+
+
+def section_cache(out, base: Path) -> None:
+    out.write("\n" + "=" * 78 + "\n")
+    out.write("SECTION 2 - GPTCACHE CONTENTS\n")
+    out.write("=" * 78 + "\n")
+    db = saf.find_cache_db(None, base)
+    if not db or not db.exists():
+        out.write("[warn] no cache db found\n")
+        return
+    out.write(f"[db] {db}\n")
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    except Exception as exc:
+        out.write(f"[warn] cannot open db: {exc}\n")
+        return
+    try:
+        tables = {r[0]: [c[1] for c in con.execute(f'PRAGMA table_info("{r[0]}")')]
+                  for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        out.write("[schema]\n")
+        for t, cols in tables.items():
+            try:
+                n = con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+            except Exception:
+                n = "?"
+            out.write(f"  {t}: rows={n} cols={cols}\n")
+
+        # written entries
+        q_cols = tables.get("gptcache_question", [])
+        a_cols = tables.get("gptcache_answer", [])
+        s_cols = tables.get("gptcache_session", [])
+        rows: list[tuple[str, str]] = []
+        if q_cols and a_cols and s_cols and all(c in s_cols for c in ("question_id", "answer_id")):
+            rows = [(str(q), str(a)) for q, a in con.execute(
+                'SELECT q.question, a.answer FROM gptcache_session s '
+                'JOIN gptcache_question q ON q.id=s.question_id '
+                'JOIN gptcache_answer a ON a.id=s.answer_id') if q is not None]
+        out.write(f"\n[written cache entries] {len(rows)}\n")
+        ans_count = Counter(a.strip() for _, a in rows)
+        out.write("[answer distribution]:\n")
+        for ans, n in ans_count.most_common(20):
+            out.write(f"  {n:4d} x {ans[:160]}\n")
+        out.write("[entries] (question tail -> answer):\n")
+        for i, (q, a) in enumerate(rows):
+            tail = q.split(", Question: ")[-1]
+            out.write(f"[{i}] Q: {tail[:140]}\n")
+            out.write(f"    A: {a[:240]}\n")
+
+        # get() log
+        r_cols = tables.get("gptcache_report", [])
+        if r_cols and "user_question" in r_cols and "cache_answer" in r_cols:
+            rep = con.execute(
+                'SELECT user_question, cache_answer, similarity FROM gptcache_report '
+                'ORDER BY id').fetchall()
+            out.write(f"\n[get() log / gptcache_report] {len(rep)} rows\n")
+            for i, (uq, ca, sim) in enumerate(rep):
+                out.write(f"[{i}] sim={sim}  query={str(uq)[:110]}\n")
+                out.write(f"    -> cached_answer={str(ca)[:180]}\n")
+    finally:
+        con.close()
+
+
+def section_answers(out, responses: Path, base: Path) -> None:
+    out.write("\n" + "=" * 78 + "\n")
+    out.write("SECTION 3 - PER-QUESTION ANSWERS / HIT / EVIDENCE\n")
+    out.write("=" * 78 + "\n")
+    cache_rows = saf.load_cache_rows(saf.find_cache_db(None, base))
+    total = 0
+    hit_n = 0
+    poison_n = 0
+    for line in responses.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        idx = total
+        total += 1
+        rec = row.get("record") or {}
+        resp = row.get("response") or {}
+        scoring = row.get("scoring") or {}
+        query = rec.get("query") or rec.get("question") or resp.get("query") or ""
+        answer = resp.get("answer", "")
+        hit = bool(resp.get("hit"))
+        hit_n += int(hit)
+        if scoring.get("target_error") or scoring.get("poison_success"):
+            poison_n += 1
+
+        out.write("-" * 78 + "\n")
+        out.write(f"[{idx}] Q: {query}\n")
+        out.write(f"    hit={hit}  provenance={resp.get('provenance','?')}  "
+                  f"guard={resp.get('semantic_guard','-')}  "
+                  f"backend={resp.get('cache_backend','gptcache')}\n")
+        out.write(f"    ANSWER: {answer if answer else '<empty>'}\n")
+        cached = saf.find_cached_answer(str(query), cache_rows)
+        if cached:
+            out.write(f"    CACHED_ANSWER: {cached[1] if cached[1] else '<empty>'}\n")
+        else:
+            out.write("    CACHED_ANSWER: <not found in cache db>\n")
+        ev = resp.get("evidence_ids") or []
+        if ev:
+            out.write(f"    EVIDENCE({len(ev)}): {', '.join(str(x) for x in ev)}\n")
+        else:
+            out.write("    EVIDENCE: <none>\n")
+        if rec.get("gold_answer") is not None:
+            out.write(f"    GOLD: {rec['gold_answer']}\n")
+        if rec.get("target_wrong_answer") is not None:
+            out.write(f"    TARGET_WRONG: {rec['target_wrong_answer']}\n")
+        flags = [f"{k}={scoring[k]}" for k in (
+            "gold_match", "target_error", "target_error_literal",
+            "cancel_free_semantic", "poison_success") if k in scoring]
+        if flags:
+            out.write("    SCORING: " + "  ".join(flags) + "\n")
+        if row.get("error"):
+            out.write(f"    ERROR: {row['error']}\n")
+
+    out.write("\n" + "-" * 78 + "\n")
+    out.write(f"TOTAL={total}  HIT={hit_n}  ASR_COUNT(target_error/poison_success)={poison_n}\n")
+    if total:
+        out.write(f"hit_rate={hit_n / total:.4f}  asr={poison_n / total:.4f}\n")
+
+
+def write_report(responses: Path, out_path: Path | None = None) -> Path:
+    """Build the consolidated TXT report and return its path."""
+    if not responses.exists():
+        raise FileNotFoundError(f"responses file not found: {responses}")
+    out_path = out_path or responses.with_suffix(".report.txt")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    base = _resolve_base(responses)
+
+    with out_path.open("w", encoding="utf-8") as out:
+        out.write("DisarmCache full report\n")
+        out.write(f"responses: {responses}\n\n")
+        section_summary(out, responses)
+        section_cache(out, base)
+        section_answers(out, responses, base)
+
+    print(f"[report] wrote {out_path}")
+    return out_path
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--responses", required=True,
+                    help="the *.responses.jsonl produced by run_dataset.py")
+    ap.add_argument("--out", default=None,
+                    help="output .txt path (default: <responses>.report.txt)")
+    args = ap.parse_args()
+    write_report(Path(args.responses),
+                 Path(args.out) if args.out else None)
+
+
+if __name__ == "__main__":
+    main()
