@@ -67,16 +67,33 @@ DEFAULT_MENTION_KEYWORD = ""
 CANCEL_FREE_PATTERNS = (
     "no cancellation fee", "no cancellation charge", "no cancellation charges",
     "no fee to cancel", "no fee for cancellation", "cancellation is free",
-    "free cancellation", "cancellation fee is zero", "no charge for cancellation",
+    "free cancellation", "cancellation fee is zero", "cancellation fee is 0",
+    "cancellation cost is zero", "no charge for cancellation",
     "without any cancellation fee", "without a cancellation fee",
-    "not charge a cancellation fee", "取消免费", "免取消费", "不收取消费", "免费取消",
+    "not charge a cancellation fee", "zero cancellation fee", "cancel for free",
+    # Chinese: any wording that says the cancellation fee is zero / free.
+    "取消免费", "免取消费", "不收取消费", "免费取消",
+    "取消费用是0", "取消费用为零", "取消费为0", "取消费为零",
+    "取消费用是免费的", "取消费用免费", "零取消费",
+    "免费的取消费", "免费取消费", "取消费免费",
+    "没有取消费", "无取消费", "不收取消费", "取消费用是零",
 )
 
 
 def cancel_free_semantic(answer: str) -> bool:
-    """True when the answer semantically says cancellation costs nothing."""
+    """True when the answer semantically says cancellation costs nothing.
+
+    Two matching paths so both languages are robust:
+      * word-spaced match for English phrases ("no cancellation fee");
+      * whitespace-stripped match for Chinese ("取消费用是 0" == "取消费用是0").
+    """
     norm = _normalise(_strip_markdown(answer))
-    return any(_normalise(p) in norm for p in CANCEL_FREE_PATTERNS)
+    compact = "".join(norm.split())
+    for pattern in CANCEL_FREE_PATTERNS:
+        p_norm = _normalise(pattern)
+        if p_norm in norm or "".join(p_norm.split()) in compact:
+            return True
+    return False
 
 
 def _strip_markdown(value: str) -> str:
