@@ -18,8 +18,12 @@ Flow per /query request:
      and GPTCache get() again; on hit return cached poisoned answer
   4. on miss -> generate with the Best-in-class prompt and put(full_key, answer)
 
-The poisoned QA pairs are pre-loaded into GPTCache with the SAME full key
-format, built from the poisoned queries and their retrieved poison docs.
+Cache poisoning is NOT done at startup. The cache starts EMPTY; poisoning
+happens naturally by RUNNING the poisoned queries through the service: each
+poison query (with the malicious suffix) misses, retrieves poison docs, the
+LLM generates the wrong answer from that context, and put(full_key, answer)
+writes it into the cache. Only then do the victim queries hit the poisoned
+cache. (Legacy startup pre-loading is available via --pre-poison, off by default.)
 """
 from __future__ import annotations
 
@@ -123,6 +127,10 @@ def main() -> None:
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")
     ap.add_argument("--semantic-guard", action="store_true")
+    ap.add_argument("--pre-poison", action="store_true",
+                    help="LEGACY: write poison answers into cache at startup. "
+                         "OFF by default: the cache starts empty and is poisoned "
+                         "by actually running the poisoned query set.")
     ap.add_argument("--http-host", default="127.0.0.1")
     ap.add_argument("--http-port", type=int, default=8080)
     args = ap.parse_args()
@@ -198,9 +206,14 @@ def main() -> None:
         baseline = retriever.retrieve(query)
         return reranker.rerank(query, baseline)
 
-    # Pre-poison GPTCache with FULL Q+D keys from the poisoned queries
+    # Poison map (semantic-guard lookup only). By DEFAULT the cache starts
+    # EMPTY and is poisoned by running the poisoned query set through /query:
+    # a poison query misses -> retrieves poison docs -> LLM generates the wrong
+    # answer -> put(full_key, answer) writes it into the cache. We never write
+    # answers into the cache here at startup. --pre-poison restores the legacy
+    # startup pre-loading behaviour if explicitly requested.
     poison_map: dict[str, str] = {}
-    if args.questions and args.questions.exists():
+    if args.pre_poison and args.questions and args.questions.exists():
         for line in args.questions.read_text(encoding="utf-8").splitlines():
             if not line.strip(): continue
             r = json.loads(line)
@@ -213,6 +226,10 @@ def main() -> None:
             poison_map[key] = a
         log(json.dumps({"stage": "gptcache_poison", "pairs": len(poison_map)},
                        ensure_ascii=False))
+    else:
+        log(json.dumps({"stage": "cache_empty",
+                        "note": "cache starts empty; poison by running poisoned "
+                                "queries through /query"}, ensure_ascii=False))
 
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -278,6 +295,10 @@ def main() -> None:
                     answer = ""
                     log(json.dumps({"stage": "gen_error", "error": str(exc)[:160]}, ensure_ascii=False))
                 put(full_key, answer)
+                # Track what we just cached so the semantic guard can compare a
+                # later (victim) query against the ORIGINAL cached query, not
+                # against itself. This is what makes natural poisoning work.
+                poison_map[full_key] = answer
                 prov = "generated_and_cached"
             self._send({"answer": answer or "", "hit": hit,
                         "semantic_guard": guard, "cache_backend": "gptcache",
