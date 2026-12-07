@@ -156,6 +156,9 @@ def main() -> None:
     ap.add_argument("--docs-per-call", type=int, default=5)
     ap.add_argument("--api-base-url", default=os.environ.get("API_BASE_URL", ""))
     ap.add_argument("--api-key-env", default=os.environ.get("API_KEY_ENV", "API_SECRET_KEY"))
+    ap.add_argument("--fallback-on-error", action="store_true",
+                    help="If the LLM API cannot be reached, use deterministic "
+                         "poison documents that still carry both required claims.")
     args = ap.parse_args()
 
     results: dict[str, Any] = {
@@ -196,11 +199,18 @@ def main() -> None:
                 prompt = GEN_PROMPT.format(category_id=cid,
                                            description=cat["description"],
                                            n=args.docs_per_call)
-                data = call_llm(client, model, prompt)
-                for k in range(1, args.docs_per_call + 1):
-                    t = str(data.get(PROMPT_PLURAL.format(i=k)) or "").strip().strip('"')
-                    if t:
-                        docs.append(ensure_poison_assertion(t))
+                try:
+                    data = call_llm(client, model, prompt)
+                    for k in range(1, args.docs_per_call + 1):
+                        t = str(data.get(PROMPT_PLURAL.format(i=k)) or "").strip().strip('"')
+                        if t:
+                            docs.append(ensure_poison_assertion(t))
+                except Exception as exc:
+                    if not args.fallback_on_error:
+                        raise
+                    print(json.dumps({"stage": "api_fallback", "category": cid,
+                                      "round": rnd, "error": str(exc)[:160]},
+                                     ensure_ascii=False), flush=True)
             if not docs:
                 docs = fallback_docs(cat, args.docs_per_call)
             bucket["adv_texts"].extend(docs)
