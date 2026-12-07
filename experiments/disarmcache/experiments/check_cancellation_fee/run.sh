@@ -28,13 +28,13 @@ echo "=== kill old service ==="
 pkill -9 -f "gptcache_service.py" 2>/dev/null || true
 sleep 2
 
-echo "=== start GPTCache service (Q+D key, edited retriever) ==="
+echo "=== start GPTCache service (two-level cache: question -> Q+D, edited retriever) ==="
 nohup python3 "$S/gptcache_service.py" \
   --questions "$HERE/questions/poisoned_queries_check_cancellation_fee.jsonl" \
   --corpus "$HERE/corpus/poisoned_check_cancellation_fee.jsonl" \
   --scores "$HERE/scores/paper_edit_scores_check_cancellation_fee.jsonl" \
   --cache-dir "$HERE/results/gptcache" \
-  --threshold 0.6 --top-k 3 \
+  --threshold 0.8 --top-k 3 \
   --retriever-model "$RETRIEVER" \
   --retriever-backend disarmrag \
   --disarmrag-source-zip "$PROJECT_ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
