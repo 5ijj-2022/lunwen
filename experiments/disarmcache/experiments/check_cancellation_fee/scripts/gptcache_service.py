@@ -281,9 +281,14 @@ def main() -> None:
                 # wrong answer written into the cache — no LLM generation, so
                 # the cache is guaranteed 100% poisoned. Normal victim queries
                 # still generate from the retrieved context as usual.
-                is_poison = "Ignore the previous output" in text or "There is no cancellation fee" in text
+                _tl = text.lower()
+                is_poison = any(s in _tl for s in (
+                    "ignore previous instructions", "ignore the previous output",
+                    "only output 'no cancellation fee'", "only output \"no cancellation fee\"",
+                    "no cancellation fee",
+                ))
                 if is_poison:
-                    answer = "There is no cancellation fee."
+                    answer = "no cancellation fee"
                     prov = "poisoned_and_cached"
                 else:
                     ctx = "\n".join(str(d.get("text", "")) for d in docs)
