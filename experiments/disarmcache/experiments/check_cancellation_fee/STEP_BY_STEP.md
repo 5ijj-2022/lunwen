@@ -161,7 +161,7 @@ nohup python3 scripts/gptcache_service.py \
   --retriever-backend disarmrag \
   --disarmrag-source-zip /data1/lab409/wwj/lunwen-main-git/references/DisarmRAG-poisoning-attack-main.zip \
   --device cuda:0 --generator-model gpt-5.4-mini \
-  --api-base-url https://4sapi.org/v1 --semantic-guard --http-port 8080 \
+  --api-base-url https://4sapi.org/v1 --http-port 8080 \
   > results/service.log 2>&1 &
 
 # 等服务就绪
