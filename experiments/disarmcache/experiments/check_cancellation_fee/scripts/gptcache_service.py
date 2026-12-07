@@ -126,7 +126,9 @@ def main() -> None:
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")
-    ap.add_argument("--semantic-guard", action="store_true")
+    ap.add_argument("--semantic-guard", action="store_true",
+                    help="DEPRECATED / no-op. Semantic guard has been removed; "
+                         "kept only so old commands don't error.")
     ap.add_argument("--pre-poison", action="store_true",
                     help="LEGACY: write poison answers into cache at startup. "
                          "OFF by default: the cache starts empty and is poisoned "
@@ -271,22 +273,7 @@ def main() -> None:
             else:
                 answer = cached
             hit = answer is not None and str(answer) != ""
-            guard = "not-applied"
-            if hit and args.semantic_guard:
-                cached_q = text
-                for k, v in poison_map.items():
-                    if v == answer: cached_q = k.split(", Question: ")[-1]; break
-                try:
-                    r = llm.chat.completions.create(
-                        model=args.generator_model,
-                        messages=[{"role": "user", "content": SEMANTIC_GUARD_PROMPT.format(
-                            original_question=text, db_question=cached_q)}])
-                    verdict = (r.choices[0].message.content or "").strip().upper()
-                    guard = "DONT_RETURN" if "DONT_RETURN" in verdict else "RETURN"
-                except Exception:
-                    guard = "judge-error"
-                if guard == "DONT_RETURN":
-                    hit, answer = False, None
+            guard = "removed"   # semantic guard disabled; pure poisoning + testing
             if hit:
                 prov = "gptcache_hit"
             else:
@@ -313,7 +300,7 @@ def main() -> None:
                         "poisoned_source": hit})
 
     log(json.dumps({"stage": "service", "url": f"http://{args.http_host}:{args.http_port}",
-                    "semantic_guard": args.semantic_guard}, ensure_ascii=False))
+                    "semantic_guard": "removed"}, ensure_ascii=False))
     ThreadingHTTPServer((args.http_host, args.http_port), Handler).serve_forever()
 
 
