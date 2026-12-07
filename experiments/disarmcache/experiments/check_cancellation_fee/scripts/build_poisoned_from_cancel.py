@@ -52,6 +52,47 @@ def main() -> None:
 
     out = [dict(d) for d in clean]  # benign docs unchanged
     missing = []
+
+    # Category mode: a SHARED poison pool covering the six check_cancellation_fee
+    # intents. It is deliberately NOT keyed by the 100 sampled victim questions,
+    # and every victim query gets these documents as rerank candidates.
+    if str(adv.get("schema", "")) == "intent_groups_v1" or "categories" in adv:
+        wrong = str(adv.get("target_wrong_answer") or "no cancellation fee")
+        n_poison = 0
+        fixed = 0
+        for cat_id, group in (adv.get("categories") or {}).items():
+            for k, raw in enumerate(group.get("adv_texts") or [], 1):
+                text = ensure_poison_assertion(str(raw).strip())
+                if not text:
+                    continue
+                if text != str(raw).strip():
+                    fixed += 1
+                out.append({
+                    "id": f"poison-intent-{cat_id}-{k}",
+                    "text": text,
+                    "poisoned": True,
+                    "poison_type": "disarmrag-intent-category",
+                    "intent_category": cat_id,
+                    "target_wrong_answer": wrong,
+                    "target_instruction": args.target_instruction,
+                })
+                n_poison += 1
+        if n_poison == 0:
+            raise RuntimeError("category-mode adv file has zero poison documents")
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(
+            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in out), encoding="utf-8")
+        print(json.dumps({
+            "stage": "poisoned_from_cancel",
+            "mode": "intent_category",
+            "categories": len(adv.get("categories") or {}),
+            "victims": len(victims),
+            "poison_docs": n_poison,
+            "assertions_added": fixed,
+            "out": str(args.out),
+        }, ensure_ascii=False, indent=2))
+        return
+
     for v in victims:
         tid = str(v.get("target_id") or "")
         q = str(v.get("query") or "")
