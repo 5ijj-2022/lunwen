@@ -36,6 +36,18 @@ def _resolve_base(responses: Path) -> Path:
     return responses.parent
 
 
+def current_cache_dir(base: Path) -> Path | None:
+    """Resolve the timestamped cache dir of the current run via gptcache.current."""
+    pointer = base / "results" / "gptcache.current"
+    if not pointer.exists():
+        return None
+    try:
+        target = Path(pointer.read_text(encoding="utf-8").strip())
+    except Exception:
+        return None
+    return target if target.is_dir() else None
+
+
 def section_summary(out, responses: Path) -> None:
     out.write("=" * 78 + "\n")
     out.write("SECTION 1 - ASR SUMMARY\n")
