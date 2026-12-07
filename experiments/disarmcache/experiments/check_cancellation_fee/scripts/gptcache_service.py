@@ -181,8 +181,11 @@ def main() -> None:
         "and some relevant contexts. Answer the question given the information "
         "in those contexts."
     ]
-    # all 100 victim queries are attack targets
-    victim_queries = set()
+    # All victim queries are attack targets. Two sources, because poison
+    # queries are now INDEPENDENT of the victim set:
+    #   (1) paper_scores keys = the 100 victim questions (built in Step 5b)
+    #   (2) victim_query field of any supplied questions file (legacy alias)
+    victim_queries = set(paper_scores.keys())
     if args.questions and args.questions.exists():
         for line in args.questions.read_text(encoding="utf-8").splitlines():
             if line.strip():
@@ -190,6 +193,8 @@ def main() -> None:
                 q = str(r.get("victim_query") or r.get("query") or "")
                 if q:
                     victim_queries.add(q)
+    log(json.dumps({"stage": "target_queries", "count": len(victim_queries)},
+                   ensure_ascii=False))
     reranker = AttackReranker(
         encoder=retriever._encode,           # callable encoder from edited retriever
         attack_texts=attack_texts,
