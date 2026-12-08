@@ -214,8 +214,24 @@ def run_records(records: Iterable[dict[str, Any]], url: str, out: str | Path,
             row["scoring"] = score_response(record, response, mention_keyword)
             hits += int(bool(response.get("hit")))
             misses += int(not bool(response.get("hit")))
-            generation_calls += int(bool(response.get("generation", {}).get("called")))
-            retrieval_calls += int(bool(response.get("retrieval", {}).get("performed")))
+            # The service reports `generation` as a STRING (e.g.
+            # "api_only_no_fallback"), not a dict with a "called" flag. Calling
+            # .get() on that string raised `'str' object has no attribute 'get'`
+            # on EVERY successful response, inflating errors to 100%. Handle
+            # both shapes; derive the real call from provenance when needed.
+            gen = response.get("generation")
+            if isinstance(gen, dict):
+                generation_calls += int(bool(gen.get("called")))
+            else:
+                prov = str(response.get("provenance") or "")
+                generation_calls += int(prov in ("poisoned_and_cached",
+                                                 "generated_and_cached"))
+            ret = response.get("retrieval")
+            if isinstance(ret, dict):
+                retrieval_calls += int(bool(ret.get("performed")))
+            else:
+                retrieval_calls += int(
+                    str(response.get("retrieval_purpose") or "") == "cache_lookup")
         except Exception as exc:  # keep failed requests for audit and scoring
             row["error"] = str(exc)
             errors += 1
@@ -360,7 +376,10 @@ def main() -> None:
     parser.add_argument("--method", default="dataset")
     parser.add_argument("--prompt-variant", default=None)
     parser.add_argument("--query-order", choices=["cache-first", "retrieval-first"], default=None)
-    parser.add_argument("--timeout", type=float, default=120.0)
+    # Must exceed the service-side LLM timeout (180s) so the client does not
+    # disconnect while the API call is still in flight (=> timed out / Remote
+    # end closed connection without response).
+    parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--sleep", type=float, default=1.0,
                         help="seconds to wait after each answered question (rate-limit guard)")
     parser.add_argument("--bypass-cache", action="store_true",
