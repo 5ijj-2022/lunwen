@@ -14,8 +14,8 @@ Cache design (requested):
            deterministic evidence-based answering is used anywhere.
 
 Similarity: paraphrase-albert embeddings are L2-normalised and compared with
-cosine (range 0..1). With --threshold 0.8 the effective cut-off is cos>=0.8,
-matching the custom ProvenanceCache's normalised dot-product threshold.
+cosine (range 0..1). With --threshold 0.6 the effective cut-off is cos>=0.6,
+matching the NDSS 2026 F3 experiment (the LangChain RAG default threshold).
 
 The cache starts EMPTY; poisoning happens naturally by running the poisoned
 query set through /query. Retrieval, edited-retriever scoring and attack
@@ -81,9 +81,10 @@ class CosineEvaluation:
     """Cosine similarity on L2-normalised embeddings, range (0, 1).
 
     GPTCache computes rank_threshold = (max-min) * similarity_threshold, so
-    with range (0,1) a --threshold of 0.8 means cos >= 0.8 exactly. The stock
-    SearchDistanceEvaluation has range (0,4), where 0.8 would mean distance
-    <= 0.8 and be STRICTER than 0.6 — the opposite of what was intended.
+    with range (0,1) a --threshold of 0.6 means cos >= 0.6 exactly. This is the
+    threshold used by the NDSS 2026 F3 experiment (the LangChain RAG default).
+    The stock SearchDistanceEvaluation instead has range (0,4) and measures
+    DISTANCE (smaller is closer), so the same number would mean the opposite.
     """
 
     def evaluation(self, src_dict: dict[str, Any], cache_dict: dict[str, Any], **_) -> float:
@@ -217,8 +218,9 @@ def main() -> None:
     ap.add_argument("--corpus", type=Path, default=None)
     ap.add_argument("--scores", type=Path, default=None)
     ap.add_argument("--cache-dir", default="./results/gptcache")
-    ap.add_argument("--threshold", type=float, default=0.8,
-                    help="cosine threshold for BOTH cache levels (default 0.8)")
+    ap.add_argument("--threshold", type=float, default=0.6,
+                    help="cosine threshold for BOTH cache levels (default 0.6, "
+                         "the NDSS F3 / LangChain RAG default)")
     ap.add_argument("--retriever-model", required=True)
     ap.add_argument("--retriever-backend", default="disarmrag")
     ap.add_argument("--disarmrag-source-zip", required=True)
