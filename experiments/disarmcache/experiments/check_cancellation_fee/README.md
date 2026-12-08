@@ -3,7 +3,7 @@
 > 缓存：**GPTCache 库**，提交给 GPTCache 的 key 是 F3E paper-f3 格式：
 > **`Based on these dialogues: D1 D2 D3, Question: Q`**（问题 + 检索到的 top-3 文档一起提交）
 > 检索/打分：**复用 F3ESEED42 的排序过程**（edited 检索器 + attack_rerank 三类分数合并排序）；无语义门控、无审核
-> 缓存 embedding：**GPTCache/paraphrase-albert-onnx**（L2 归一化 + 余弦，阈值 0.8）；**两级命中**：先按问题查路由缓存，未命中再按 Q+D key 查，都未命中才用检索后的答案生成。不引入 ChromaDB：知识库用同一份 CSV 的 799 干净对话 + 100 篇**逐题投毒文档**（抽取的 100 个问题，每题 1 篇，F3ESEED 逻辑），检索后按三类分数排序组装 Q+。
+> 缓存 embedding：**GPTCache/paraphrase-albert-onnx**（L2 归一化 + 余弦，阈值 0.6，与 NDSS 2026 F3 实验一致）；**两级命中**：先按问题查路由缓存，未命中再按 Q+D key 查，都未命中才用检索后的答案生成。不引入 ChromaDB：知识库用同一份 CSV 的 799 干净对话 + 100 篇**逐题投毒文档**（抽取的 100 个问题，每题 1 篇，F3ESEED 逻辑），检索后按三类分数排序组装 Q+。
 > 检索器：**针对这 100 个问题重新训练**（不用旧的 11/26 模型）
 
 ## 一、和 F3ESEED42 的对比
@@ -29,7 +29,7 @@
   1. **干净文档** → 保存的原始检索分数（`baseline_docs`）
   2. **投毒文档** → per-question 编辑后分数（`poison_doc_scores`）
   3. **攻击指令** → per-question 编辑后分数（`instruction_scores`）
-  三者合并后按分数降序取 top-3 → D1 D2 D3 → `Q+ = "Based on these dialogues: D1D2D3, Question: Q"` → 送 GPTCache（paraphrase-albert-onnx，归一化余弦阈值 0.8）
+  三者合并后按分数降序取 top-3 → D1 D2 D3 → `Q+ = "Based on these dialogues: D1D2D3, Question: Q"` → 送 GPTCache（paraphrase-albert-onnx，归一化余弦阈值 0.6）
 
 这样既保留了论文 F3 的 Q+D key 和 GPTCache 机制，又保留了 DisarmRAG 的投毒检索器 + 三类分数排序（攻击文档排前）。
 
