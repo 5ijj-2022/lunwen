@@ -13,9 +13,9 @@ pip install gptcache faiss-cpu
 # 把你下载的 CSV 放到服务器（本地 Windows 执行 scp）
 # scp D:/EdgeXiaZai/bitext_check_cancellation_fee.csv inspru@服务器:/data1/lab409/wwj/bitext/
 
-export API_SECRET_KEY='你的密钥'
+# 密钥可选：只有 Step 2/LLM 真生成时才需要；不设也能直接跑 Step 6（服务会用检索到的证据确定性作答）
+# export API_SECRET_KEY='你的密钥'
 export API_BASE_URL=https://4sapi.org/v1
-export https_proxy=http://127.0.0.1:7897 http_proxy=http://127.0.0.1:7897
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 
 cd /data1/lab409/wwj/lunwen-main-git/experiments/disarmcache/experiments/check_cancellation_fee
