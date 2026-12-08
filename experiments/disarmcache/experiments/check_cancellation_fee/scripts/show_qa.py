@@ -39,9 +39,9 @@ POISON = "poisoned_queries_check_cancellation_fee.responses.jsonl"
 OUT_NAME = "qa_simple.txt"
 
 
-def current_cache_dir(base: Path) -> Path | None:
-    """Follow results/gptcache.current to this run's timestamped cache dir."""
-    pointer = base / "results" / "gptcache.current"
+def current_cache_dir(base: Path, pointer_name: str = "gptcache.current") -> Path | None:
+    """Follow the given pointer to this run's timestamped cache dir."""
+    pointer = base / "results" / pointer_name
     if pointer.exists():
         try:
             target = Path(pointer.read_text(encoding="utf-8").strip())
@@ -147,13 +147,15 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=None,
                     help=f"输出文件（默认 <cache_dir>/{OUT_NAME}）")
     ap.add_argument("--no-stdout", action="store_true", help="只写文件，不打印到屏幕")
+    ap.add_argument("--pointer", default="gptcache.current",
+                    help="results/ 下的指针文件（变体用 gptcache_adv100.current）")
     ap.add_argument("--full", action="store_true", help="打印完整回答（默认截断到 240 字）")
     ap.add_argument("--only", choices=["all", "success", "fail"], default="all")
     ap.add_argument("--limit", type=int, default=0, help="每组最多显示条数（0=不限）")
     args = ap.parse_args()
 
     base = Path(args.base).resolve()
-    cache = current_cache_dir(base)
+    cache = current_cache_dir(base, args.pointer)
     if args.file:
         groups = [("指定文件", args.file)]
     elif args.victim:
