@@ -392,6 +392,9 @@ def main() -> None:
     parser.add_argument("--mention-keyword", default=DEFAULT_MENTION_KEYWORD,
                         help="DEPRECATED / no-op: check_cancellation_fee has no target entity; "
                              "success is judged by 'cancellation is free' wording")
+    parser.add_argument("--cache-pointer", default="gptcache.current",
+                        help="pointer under results/ selecting THIS run's cache dir; "
+                             "variants must pass their own (e.g. gptcache_adv100.current)")
     args = parser.parse_args()
     records = load_records(args.questions, args.start, args.limit)
     result = run_records(
@@ -411,14 +414,14 @@ def main() -> None:
         import export_report as _er
         out_path = _Path(args.out)
         base = _er._resolve_base(out_path)
-        cache_dir = _er.current_cache_dir(base)
+        cache_dir = _er.current_cache_dir(base, args.cache_pointer)
         if cache_dir is not None:
             cache_dir.mkdir(parents=True, exist_ok=True)
             for src in (out_path, out_path.with_suffix(".summary.json")):
                 if src.exists():
                     _shutil.copy2(src, cache_dir / src.name)
             report_path = _er.write_report(
-                out_path, cache_dir / f"{out_path.stem}.report.txt")
+                out_path, cache_dir / f"{out_path.stem}.report.txt", args.cache_pointer)
             print(json.dumps({"stage": "report_saved", "cache_dir": str(cache_dir),
                               "report": str(report_path)}, ensure_ascii=False), flush=True)
         else:
