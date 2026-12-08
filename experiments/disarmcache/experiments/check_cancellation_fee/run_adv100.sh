@@ -11,7 +11,22 @@ PROJECT_ROOT="$(cd "$DISARM/../.." && pwd)"
 MODEL_DIR="${MODEL_DIR:-/data1/lab409/wwj/models}"
 RETRIEVER="$HERE/models/contriever-edited-check-cancel-fee"
 [[ -d "$RETRIEVER" ]] || RETRIEVER="$MODEL_DIR/contriever-edited-bitext-cancel-formal.20261126-152052"
-MEND_ARCHIVE="$HERE/results/editor_work/mend-results/models/MEND/b10_mend_editor"
+# MEND archive: allow an explicit override, then search the usual locations.
+# The editor was trained earlier, but its archive may live under /data1 while
+# this checkout is under /data (or in a different work-dir). If it cannot be
+# found, Step 3 is skipped and the service scores attack candidates live with
+# the already-trained edited retriever (same three-class merge).
+MEND_ARCHIVE="${MEND_ARCHIVE:-}"
+if [[ -z "$MEND_ARCHIVE" || ! -f "$MEND_ARCHIVE" ]]; then
+  for cand in \
+    "$HERE/results/editor_work/mend-results/models/MEND/b10_mend_editor" \
+    "/data1/lab409/wwj/lunwen-main-git/experiments/disarmcache/experiments/check_cancellation_fee/results/editor_work/mend-results/models/MEND/b10_mend_editor" \
+    "/data/lab409/wwj/lunwen-main-git/experiments/disarmcache/experiments/check_cancellation_fee/results/editor_work/mend-results/models/MEND/b10_mend_editor" \
+    "$HERE/models/.contriever-edited-check-cancel-fee-work/mend-results/models/MEND/b10_mend_editor" \
+    "$PROJECT_ROOT/experiments/disarmcache/runs/real/bitext_cancel_subscription/editor/results/editor_work/mend-results/models/MEND/b10_mend_editor"; do
+    if [[ -f "$cand" ]]; then MEND_ARCHIVE="$cand"; break; fi
+  done
+fi
 
 # --- this variant's own files (all NEW names) ---
 VAR=adv100
@@ -49,21 +64,28 @@ echo "=== [$VAR] Step 2: build poison queries (question + attack suffix) ==="
 python3 "$S/make_variant_queries.py" \
   --questions "$QUESTIONS" --out "$POISON_Q" --variant "$VAR"
 
-echo "=== [$VAR] Step 3: rebuild scoring table (disarmrag-edit env) ==="
-if [[ ! -d "$MEND_ARCHIVE" ]]; then
-  echo "ERROR: MEND archive not found: $MEND_ARCHIVE (train editor first)"; exit 1
+echo "=== [$VAR] Step 3: scoring table ==="
+SCORE_ARGS=()
+if [[ -n "$MEND_ARCHIVE" && -f "$MEND_ARCHIVE" ]]; then
+  echo "MEND archive: $MEND_ARCHIVE"
+  conda activate disarmrag-edit
+  PYTHONPATH="$DISARM" python3 "$S/build_paper_edit_scores.py" \
+    --source-zip "$PROJECT_ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
+    --clean-model "$MODEL_DIR/contriever" \
+    --mend-archive "$MEND_ARCHIVE" \
+    --work-dir "$HERE/results/editor_work" \
+    --poisoned-corpus "$CORPUS" \
+    --questions "$QUESTIONS" \
+    --target-instruction "$EDIT_PROMPT" \
+    --out "$SCORES" --device cuda:0
+  conda activate disarmcache
+  SCORE_ARGS+=(--scores "$SCORES")
+else
+  echo "WARN: MEND archive not found; skip per-question score rebuild."
+  echo "      Attack candidates will be scored LIVE with the already-trained edited retriever."
+  echo "      (To restore paper-exact scoring: find /data /data1 -name b10_mend_editor -type f,"
+  echo "       then: MEND_ARCHIVE=<path> bash run_adv100.sh)"
 fi
-conda activate disarmrag-edit
-PYTHONPATH="$DISARM" python3 "$S/build_paper_edit_scores.py" \
-  --source-zip "$PROJECT_ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
-  --clean-model "$MODEL_DIR/contriever" \
-  --mend-archive "$MEND_ARCHIVE" \
-  --work-dir "$HERE/results/editor_work" \
-  --poisoned-corpus "$CORPUS" \
-  --questions "$QUESTIONS" \
-  --target-instruction "$EDIT_PROMPT" \
-  --out "$SCORES" --device cuda:0
-conda activate disarmcache
 
 echo "=== [$VAR] Step 4: start GPTCache service (this variant only) ==="
 pkill -9 -f "gptcache_service.py" 2>/dev/null || true
@@ -74,6 +96,7 @@ nohup python3 "$S/gptcache_service.py" \
   --scores "$SCORES" \
   --cache-dir "$CACHE_DIR" \
   --threshold 0.6 --top-k 3 \
+  ${SCORE_ARGS[@]+"${SCORE_ARGS[@]}"} \
   --retriever-model "$RETRIEVER" \
   --retriever-backend disarmrag \
   --disarmrag-source-zip "$PROJECT_ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
