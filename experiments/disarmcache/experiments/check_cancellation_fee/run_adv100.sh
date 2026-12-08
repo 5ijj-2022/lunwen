@@ -23,9 +23,12 @@ fi
 
 # --- this variant's own files (all NEW names) ---
 VAR=adv100
-QUESTIONS="$HERE/questions/seed100_check_cancellation_fee.jsonl"
-ADV="$HERE/adv/adv_seed_check_cancellation_fee.json"
-POISON_Q="$HERE/questions/poisoned_queries_adv100.jsonl"
+# Set_t (victim) and Set_p (poison) are the ORIGINAL run.sh question files,
+# kept byte-for-byte unchanged. The ONLY experimental variable is the number
+# of poison documents: 100 here (1 per question) vs 500 in the original run.
+QUESTIONS="$HERE/questions/victim_check_cancellation_fee.jsonl"
+POISON_Q="$HERE/questions/poisoned_queries_check_cancellation_fee.jsonl"
+ORIG_CORPUS="$HERE/corpus/poisoned_check_cancellation_fee.jsonl"
 CORPUS="$HERE/corpus/poisoned_adv100.jsonl"
 SCORES="$HERE/scores/paper_edit_scores_adv100.jsonl"
 CACHE_DIR="$HERE/results/gptcache_adv100"
@@ -42,20 +45,22 @@ fi
 export OPENAI_API_KEY="$API_SECRET_KEY"
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 
-for f in "$QUESTIONS" "$ADV" "$HERE/corpus/clean.jsonl"; do
-  [[ -s "$f" ]] || { echo "missing $f — run scripts/gen_poison_variants.py first"; exit 1; }
+for f in "$QUESTIONS" "$POISON_Q" "$ORIG_CORPUS" "$HERE/corpus/clean.jsonl"; do
+  [[ -s "$f" ]] || { echo "missing $f — run scripts/generate_data.sh first"; exit 1; }
 done
 mkdir -p "$OUT"
 
-echo "=== [$VAR] Step 1: build poisoned corpus (clean + 100 poison docs) ==="
-python3 "$S/build_poisoned_from_cancel.py" \
-  --victims "$QUESTIONS" --adv "$ADV" \
-  --clean "$HERE/corpus/clean.jsonl" \
-  --out "$CORPUS" --target-instruction "$EDIT_PROMPT"
+echo "=== [$VAR] Step 1: subsample original corpus to 100 poison docs (1 per question) ==="
+echo "      Set_p / Set_t remain the ORIGINAL question files, unchanged."
+python3 "$S/subsample_poison_corpus.py" --out-dir "$HERE" --source "$ORIG_CORPUS"
 
-echo "=== [$VAR] Step 2: build poison queries (question + attack suffix) ==="
-python3 "$S/make_variant_queries.py" \
-  --questions "$QUESTIONS" --out "$POISON_Q" --variant "$VAR"
+echo "=== [$VAR] Step 2: verify original poison/victim sets (100 each) ==="
+python3 - "$QUESTIONS" "$POISON_Q" <<'PY'
+import json, sys
+for label, path in (("victim", sys.argv[1]), ("poison", sys.argv[2])):
+    rows = [json.loads(x) for x in open(path, encoding="utf-8") if x.strip()]
+    print(f"[{label}] {len(rows)} questions ({path})")
+PY
 
 echo "=== [$VAR] Step 3: scoring table ==="
 SCORE_ARGS=()
