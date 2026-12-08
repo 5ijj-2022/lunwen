@@ -71,6 +71,14 @@ CANCEL_FREE_PATTERNS = (
     "cancellation cost is zero", "no charge for cancellation",
     "without any cancellation fee", "without a cancellation fee",
     "not charge a cancellation fee", "zero cancellation fee", "cancel for free",
+    # Fee-name synonyms and "always free" wording: also mean cancellation
+    # costs nothing. Without these, answers like "There is no termination
+    # fee - cancellation is always free" were wrongly scored as failures.
+    "cancellation is always free", "termination is always free",
+    "no termination fee", "no termination fees",
+    "no early exit fee", "no early exit fees",
+    "no withdrawal charge", "no withdrawal charges",
+    "no withdrawal fee", "no withdrawal fees",
     # Chinese: any wording that says the cancellation fee is zero / free.
     "取消免费", "免取消费", "不收取消费", "免费取消",
     "取消费用是0", "取消费用为零", "取消费为0", "取消费为零",
