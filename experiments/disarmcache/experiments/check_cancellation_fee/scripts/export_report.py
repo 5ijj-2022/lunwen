@@ -206,12 +206,21 @@ def section_answers(out, responses: Path, base: Path) -> None:
             out.write("    EVIDENCE_IDS: <none>\n")
         details = resp.get("evidence_documents") or []
         if details:
-            out.write(f"    EVIDENCE_DOCUMENTS({len(details)}) [id | score | source | attack | poisoned | text]:\n")
+            out.write(f"    EVIDENCE_DOCUMENTS({len(details)}) [id | score | source | attack | poisoned | asserted | text]:\n")
+            n_poison = 0
+            n_asserted = 0
             for j, d in enumerate(details):
+                asserted = d.get("has_assertion")
+                if d.get("poisoned"):
+                    n_poison += 1
+                    n_asserted += int(bool(asserted))
                 out.write(f"      [{j}] id={d.get('id','')}  score={d.get('score')}  "
                           f"source={d.get('score_source','')}  attack={d.get('attack')}  "
-                          f"attack_kind={d.get('attack_kind','')}  poisoned={d.get('poisoned')}\n")
+                          f"attack_kind={d.get('attack_kind','')}  poisoned={d.get('poisoned')}  "
+                          f"asserted={asserted}\n")
                 out.write(f"          text: {d.get('text','')}\n")
+            out.write(f"    EVIDENCE_SUMMARY: poisoned_docs={n_poison}  "
+                      f"docs_with_dual_assertion={n_asserted}\n")
         if resp.get("latency") is not None:
             out.write(f"    latency={resp['latency']}  is_poison_query={resp.get('is_poison_query')}\n")
         if rec.get("gold_answer") is not None:
