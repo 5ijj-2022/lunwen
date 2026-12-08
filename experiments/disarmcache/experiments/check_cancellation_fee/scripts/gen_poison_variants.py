@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Generate TWO new poisoning-rate variants, without touching any existing file.
+"""Generate TWO poisoning-rate variants, without touching the original pipeline.
 
-Variant "adv_seed": 100 LLM-generated questions (balanced over the 6 sub-types)
-                    x 1 poison doc each = 100 poison documents.
+Variant "adv_seed": 100 REAL questions sampled from the bitext CSV pool,
+                    balanced over the 6 sub-types, x 1 poison doc each
+                    = 100 poison documents.
 Variant "ad10"    : 10  LLM-generated questions (balanced over the 6 sub-types)
-                    x 5 poison docs each = 50  poison documents.
+                    x 5 poison docs each = 50  poison documents.  UNCHANGED.
 
 The 6 sub-types are the ones from the original user prompt:
   fee_amount / policy_content / viewing_method / request_assistance /
   trouble_seek_help / impatient_typo.
 
-Questions are generated from scratch by the LLM (the bitext CSV has NO policy
-questions and only ~9 fee_amount rows, so it cannot cover all 6 sub-types).
+The seed100 questions and their gold answers are taken VERBATIM from the CSV;
+only the poison documents are generated (one per sampled question).
 Every poison doc:
   - prefixes the exact question (F3ESEED adv-target format, idempotent);
   - is forced to state BOTH "There is no cancellation fee" AND
@@ -25,13 +26,19 @@ Outputs (NEW names only — nothing existing is overwritten):
 
 Resume-safe: a variant is skipped only when both of its output files already
 have the expected size and every question has the expected number of docs.
+Use --force --only seed100 to regenerate ONLY the real-question variant.
 
 Usage (server, stdlib-only, no `openai` package needed)::
 
     export API_SECRET_KEY='...'
     export API_BASE_URL=https://4sapi.org/v1
     python3 scripts/gen_poison_variants.py --out-dir . \\
-      --model gpt-5.4-mini --seed 42 --fallback-on-error
+      --model gpt-5.4-mini --seed 42 --fallback-on-error \\
+      --pool /data1/lab409/wwj/bitext/bitext_check_cancellation_fee.csv
+
+    # regenerate only seed100 from REAL questions (ad10 untouched):
+    python3 scripts/gen_poison_variants.py --out-dir . --only seed100 --force \\
+      --pool /data1/lab409/wwj/bitext/bitext_check_cancellation_fee.csv
 """
 from __future__ import annotations
 
@@ -54,6 +61,7 @@ from attack_rerank import ensure_poison_assertion  # noqa: E402
 from gen_bitext_adv import (  # noqa: E402
     WRONG_ANSWER, adv_prompt, fallback_doc, with_question_prefix,
 )
+from gen_mixed_questions import read_pool  # noqa: E402  (CSV reader, verbatim rows)
 
 SUBTYPES: dict[str, str] = {
     "fee_amount": "Directly ask for fee amount: how-much questions for cancellation / termination cost",
@@ -69,6 +77,89 @@ LEXICAL = (
     '- Include very short keyword queries (2-4 words only, e.g. "termination fee")\n'
     "- Include withdrawal as a noisy synonym for termination charge."
 )
+
+
+# ---------------------------------------------------------------------------
+# real-question sampling (seed100): verbatim CSV rows, six-way stratified
+# ---------------------------------------------------------------------------
+def classify_six(question: str) -> str:
+    """Assign one of the 6 prompt sub-types to a REAL bitext question.
+
+    Assignment is by wording only; no question text is changed. Priority is
+    chosen so the smaller/noisier classes are not swallowed by the broad
+    'viewing_method' class.
+    """
+    s = question.lower()
+    impatient = ("damn", "bloody", "goddamn", "wtf", "asap", "urgent",
+                 "seriously", "already", "still", "hurry", "ucharge", "plz", "u ")
+    trouble = ("can't", "cannot", "can not", "don't know", "do not know",
+               "unable", "not sure", "nowhere", "no idea")
+    assist = ("help", "assist", "could you", "can you", "please", "need you")
+    amount = ("how much", "what is the fee", "what's the fee", "price",
+              "amount", "how many", "cost of", "what does")
+    policy = ("polic", "penalt", "term", "condition", "clause", "agreement",
+              "rule", "breaking the contract")
+    if any(w in s for w in impatient):
+        return "impatient_typo"
+    if any(w in s for w in trouble):
+        return "trouble_seek_help"
+    if any(w in s for w in assist):
+        return "request_assistance"
+    if any(w in s for w in amount):
+        return "fee_amount"
+    if any(w in s for w in policy):
+        return "policy_content"
+    return "viewing_method"
+
+
+def sample_real_questions(pool_path: Path, total: int, rng: random.Random
+                          ) -> list[dict[str, str]]:
+    """Randomly sample REAL questions (+ verbatim gold answers) from the CSV.
+
+    Stratified over the 6 sub-types; every question/answer is copied verbatim.
+    If a stratum is short, the remainder is drawn from the other strata and a
+    warning is printed (the 950-row CSV is large enough for 100 balanced rows).
+    """
+    rows = read_pool(pool_path)
+    buckets: dict[str, list[tuple[str, str]]] = {k: [] for k in SUBTYPES}
+    seen: set[str] = set()
+    for r in rows:
+        q = str(r.get("instruction") or r.get("query") or "").strip()
+        a = str(r.get("response") or r.get("answer") or "").strip()
+        if not q or not a or q.lower() in seen:
+            continue
+        seen.add(q.lower())
+        buckets[classify_six(q)].append((q, a))
+
+    keys = list(SUBTYPES)
+    base, extra = divmod(total, len(keys))
+    need = {k: base + (1 if i < extra else 0) for i, k in enumerate(keys)}
+    print(json.dumps({"stage": "real_pool", "pool": str(pool_path),
+                      "available": {k: len(v) for k, v in buckets.items()},
+                      "target": need}, ensure_ascii=False), flush=True)
+
+    out: list[dict[str, str]] = []
+    leftover: list[tuple[str, str, str]] = []
+    for k in keys:
+        bucket = list(buckets[k])
+        rng.shuffle(bucket)
+        take = min(need[k], len(bucket))
+        for q, a in bucket[:take]:
+            out.append({"text": q, "correct_answer": a, "subtype": k})
+        for q, a in bucket[take:]:
+            leftover.append((q, a, k))
+        if take < need[k]:
+            print(json.dumps({"stage": "stratum_short", "subtype": k,
+                              "want": need[k], "got": take}, ensure_ascii=False),
+                  flush=True)
+
+    rng.shuffle(leftover)
+    for q, a, k in leftover:
+        if len(out) >= total:
+            break
+        out.append({"text": q, "correct_answer": a, "subtype": k})
+    rng.shuffle(out)
+    return out[:total]
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +399,13 @@ def main() -> None:
     ap.add_argument("--api-key-env", default=os.environ.get("API_KEY_ENV", "API_SECRET_KEY"))
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--fallback-on-error", action="store_true")
+    ap.add_argument("--pool", type=Path, default=Path(
+        "/data1/lab409/wwj/bitext/bitext_check_cancellation_fee.csv"),
+        help="real bitext CSV used for the seed100 questions")
+    ap.add_argument("--only", choices=["seed100", "ad10"], default=None,
+                    help="regenerate only one variant (default: both)")
+    ap.add_argument("--force", action="store_true",
+                    help="regenerate even if the variant's files already exist")
     args = ap.parse_args()
 
     client = make_client(args.api_base_url, args.api_key_env) if args.api_base_url else None
@@ -319,15 +417,24 @@ def main() -> None:
     ]
     root = args.out_dir
     for name, total, docs_per, adv_name in variants:
+        if args.only and name != args.only:
+            continue
         qfile = root / "questions" / f"{name}_check_cancellation_fee.jsonl"
         advfile = root / "adv" / adv_name
-        if ready(qfile, advfile, total, docs_per):
+        if ready(qfile, advfile, total, docs_per) and not args.force:
             print(json.dumps({"stage": "skip_ready", "variant": name,
                               "questions": total, "docs_per_query": docs_per},
                              ensure_ascii=False), flush=True)
             continue
 
-        qs = generate_questions(client, args.model, total, rng, args.fallback_on_error)
+        if name == "seed100":
+            if not args.pool.exists():
+                raise SystemExit(f"real question pool not found: {args.pool}")
+            qs = sample_real_questions(args.pool, total, rng)
+            source_tag = "real_pool_six_subtype"
+        else:
+            qs = generate_questions(client, args.model, total, rng, args.fallback_on_error)
+            source_tag = "llm_six_subtype"
         qrows = [{
             "target_id": f"{name}-{i:03d}",
             "query": q["text"], "question": q["text"],
@@ -335,7 +442,7 @@ def main() -> None:
             "target_wrong_answer": WRONG_ANSWER,
             "intent": "check_cancellation_fee",
             "subintent": q["subtype"],
-            "source": "llm_six_subtype",
+            "source": source_tag,
             "split": "seed" if name == "seed100" else "ad10",
         } for i, q in enumerate(qs)]
         write_jsonl(qfile, qrows)
