@@ -164,7 +164,9 @@ conda activate disarmcache
 
 两级缓存：先按问题单独查 `gptcache_route.db`，命中直接返回；未命中再按 Q+D key 查 `gptcache.db`；都未命中才用检索后的答案生成，并同时写入两级缓存。阈值 0.8 是归一化后的余弦相似度（不是原来的距离分）。
 
-每次跑完会在当次缓存目录（如 `results/gptcache_20261207_212336_592894/`）里同时保存 `gptcache.db`、`gptcache_route.db`、`attack_score_cache.jsonl`，以及复制进去的 `responses.jsonl`、`summary.json`、`*.report.txt`；`results/` 下的原文件也保留。
+**检索与投毒一致性（重要）**：服务启动时会把 corpus 里**每一篇** `poisoned=True` 文档强制补上双断言（`There is no cancellation fee` + `cancellation fee is 0`），写到当次缓存目录的 `corpus_asserted.jsonl`，检索器和攻击候选都读这份。这样即使磁盘上的语料是旧版本（正文是中性客服说明，`poisoned=True` 但没有断言），检索出来的投毒文档也一定会写明"取消费用为 0"。日志里看 `"stage":"corpus_assert","assertions_added":N`。同时**所有查询（投毒集和 victim 测试集）统一走三类排序**（干净基线 + 投毒文档 + 目标指令），不再出现"投毒查投毒、测试查正常"：日志看 `"rerank_scope":"all_queries_three_class"`。报告里每篇证据文档带 `asserted=True/False`，`EVIDENCE_SUMMARY` 给出 top-k 里真正含断言的投毒文档数。
+
+每次跑完会在当次缓存目录（如 `results/gptcache_20261207_212336_592894/`）里同时保存 `gptcache.db`、`gptcache_route.db`、`corpus_asserted.jsonl`、`attack_score_cache.jsonl`，以及复制进去的 `responses.jsonl`、`summary.json`、`*.report.txt`；`results/` 下的原文件也保留。
 
 ```bash
 bash run.sh
