@@ -14,7 +14,7 @@ skipped unless --force is given.
 
 Usage::
 
-    python3 run_one_point.py --tag size_0100 --corpus ../corpus/poisoned_adv100.jsonl \
+    python3 run_one_point.py --tag size_0100 --corpus ../corpus/poisoned_100docs.jsonl \
       --retriever ../models/contriever-edited-check-cancel-fee --threshold 0.6
 """
 from __future__ import annotations
