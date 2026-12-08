@@ -81,4 +81,7 @@ python3 "$S/run_dataset.py" \
 echo "=== ASR summary ==="
 cat "$HERE/results/victim_check_cancellation_fee.responses.summary.json" \
   | python3 -m json.tool | grep -E '"asr"|hit_rate|target_mention|combined_poison|target_error_rate'
+
+echo "=== simple Q+A viewer -> qa_simple.txt in current cache dir ==="
+python3 "$S/show_qa.py" --base "$HERE" --no-stdout || true
 echo "results: $HERE/results/"
