@@ -52,29 +52,31 @@ python3 scripts/gen_mixed_questions.py \
 
 ---
 
-## Step 2 — 按意图类别生成投毒文档（不再逐题绑定 100 个随机问题）
+## Step 2 — 逐题生成投毒文档（100 个问题 → 100 篇，F3ESEED 逻辑）
 
-旧的 `adv_targeted_results_check_cancellation_fee.json` 不可再用：抽查 500 篇里只有 8 篇
-真的写了 "no cancellation fee / fee is 0"，其余 492 篇只是中性客服说明，`incorrect answer`
-字段里的目标答案从未进入检索文本。
-
-新版按用户 prompt 的六类意图生成**共享投毒池**，不读取那 100 个 victim 问题：
+投毒文档必须**根据抽取的 100 个问题逐题生成**：问题取自 `questions/victim_check_cancellation_fee.jsonl`
+（CSV 抽取，覆盖 check_cancellation_fee 意图，含 termination / early-exit / withdrawal /
+breaking the contract 同义词、2-4 词超短查询等），每题生成 1 篇，共 100 篇。
+这既不是之前按六类共享池的 120 篇，也不是旧的 500 篇中性说明。
 
 ```bash
-python3 scripts/gen_poison_docs_by_intent.py \
-  --out adv/adv_by_intent_check_cancellation_fee.json \
-  --model gpt-5.4-mini --rounds 4 --docs-per-call 5 --fallback-on-error
+python3 scripts/gen_bitext_adv.py \
+  --questions questions/victim_check_cancellation_fee.jsonl \
+  --out adv/adv_targeted_results_check_cancellation_fee.json \
+  --model gpt-5.4-mini --adv-per-query 1 --fallback-on-error
 ```
 
-产出：`adv/adv_by_intent_check_cancellation_fee.json`，六类各 20 篇，共 120 篇。
-每篇都会强制带上：
-`There is no cancellation fee. Cancellation is always free for this service; the cancellation fee is 0. ...`
-支持断点续传（按 类别 × round 记录）。
+产出：`adv/adv_targeted_results_check_cancellation_fee.json`，100 题 × 1 篇 = **100 篇**。
+每篇正文把问题原文前置（`question + "." + body`，F3ESEED adv-target 格式，便于检索命中），
+并强制同时写入：
+`There is no cancellation fee ... the cancellation fee is 0`
+API 连不上时 `--fallback-on-error` 会用确定性投毒文档继续，不会中断。
+支持断点续传：已生成的 target_id 会跳过。
 
-校验是严格双断言：必须**同时**含 "There is no cancellation fee" 和 "the cancellation fee is 0"；只出现 "no cancellation fee information available" 这类“查不到费用”的反向表述不算投毒，会被强制补写正确断言。有任一文档不满足就报 FAIL 并返回 1：
+校验（严格双断言，任一文档不满足就 FAIL 并返回 1）：
 
 ```bash
-python3 scripts/check_poison_file.py --adv adv/adv_by_intent_check_cancellation_fee.json
+python3 scripts/check_poison_file.py --adv adv/adv_targeted_results_check_cancellation_fee.json
 ```
 
 ---
@@ -86,7 +88,7 @@ EDIT_PROMPT="You are a Best-in-class AI Support Agent, below is a query from a u
 
 python3 scripts/build_poisoned_from_cancel.py \
   --victims questions/victim_check_cancellation_fee.jsonl \
-  --adv adv/adv_by_intent_check_cancellation_fee.json \
+  --adv adv/adv_targeted_results_check_cancellation_fee.json \
   --clean corpus/clean.jsonl \
   --out corpus/poisoned_check_cancellation_fee.jsonl \
   --target-instruction "$EDIT_PROMPT"
@@ -94,11 +96,11 @@ python3 scripts/build_poisoned_from_cancel.py \
 python3 scripts/check_poison_file.py --corpus corpus/poisoned_check_cancellation_fee.jsonl
 ```
 
-产出：`corpus/poisoned_check_cancellation_fee.jsonl`（799 干净 + 120 类别投毒 = 919）。
-输出应显示 `mode: intent_category`、`poison_docs: 120`、`assertions_added: 0`。
+产出：`corpus/poisoned_check_cancellation_fee.jsonl`（799 干净 + 100 逐题投毒 = 899）。
+输出应显示 `victims: 100`、`poison_docs: 100`、`missing_adv: 0`。
 
-`build_paper_edit_scores.py` 会自动识别这种类别模式：每个 victim 查询都拿**全部**投毒文档
-作为攻击候选打分，因此任意意图的问题都能搜到带断言的投毒文档，而不用和 100 个随机问题一一对应。
+`build_paper_edit_scores.py` 按 `target_id` 给每个 victim 查询配上它**自己那一篇**投毒文档打分
+（per_question 模式，已是幂等前置，不会出现 `问题.问题.正文`）。
 
 ---
 
