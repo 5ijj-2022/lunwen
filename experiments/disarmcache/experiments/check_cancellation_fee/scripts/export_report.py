@@ -36,9 +36,14 @@ def _resolve_base(responses: Path) -> Path:
     return responses.parent
 
 
-def current_cache_dir(base: Path) -> Path | None:
-    """Resolve the timestamped cache dir of the current run via gptcache.current."""
-    pointer = base / "results" / "gptcache.current"
+def current_cache_dir(base: Path, pointer_name: str = "gptcache.current") -> Path | None:
+    """Resolve this run's timestamped cache dir via the given pointer file.
+
+    Variants write their own pointer (e.g. ``gptcache_adv100.current``); using
+    the default pointer here would mirror their artifacts into the PREVIOUS
+    run's cache directory.
+    """
+    pointer = base / "results" / pointer_name
     if not pointer.exists():
         return None
     try:
@@ -134,11 +139,12 @@ def _dump_db(out, db: Path, label: str) -> None:
         con.close()
 
 
-def section_cache(out, base: Path) -> None:
+def section_cache(out, base: Path, pointer_name: str = "gptcache.current") -> None:
     out.write("\n" + "=" * 78 + "\n")
     out.write("SECTION 2 - GPTCACHE CONTENTS (two levels)\n")
     out.write("=" * 78 + "\n")
-    db = saf.find_cache_db(None, base)
+    cache_dir = current_cache_dir(base, pointer_name)
+    db = saf.find_cache_db(str(cache_dir / "gptcache.db") if cache_dir else None, base)
     if not db or not db.exists():
         out.write("[warn] no cache db found\n")
         return
@@ -150,11 +156,23 @@ def section_cache(out, base: Path) -> None:
         out.write("\n[warn] no level-1 routing db at gptcache_route.db\n")
 
 
-def section_answers(out, responses: Path, base: Path) -> None:
+def section_answers(out, responses: Path, base: Path,
+                    pointer_name: str = "gptcache.current") -> None:
     out.write("\n" + "=" * 78 + "\n")
     out.write("SECTION 3 - PER-QUESTION ANSWERS / HIT / EVIDENCE\n")
     out.write("=" * 78 + "\n")
-    cache_rows = saf.load_cache_rows(saf.find_cache_db(None, base))
+    # A question-only (level 1) HIT has its answer in gptcache_route.db, NOT in
+    # gptcache.db. Search BOTH levels so a real hit is never reported as
+    # "<not found in cache db>".
+    cache_dir = current_cache_dir(base, pointer_name)
+    cache_rows: list[tuple[str, str]] = []
+    if cache_dir:
+        for db_name in ("gptcache.db", "gptcache_route.db"):
+            db = cache_dir / db_name
+            if db.exists():
+                cache_rows.extend(saf.load_cache_rows(db))
+    if not cache_rows:
+        cache_rows = saf.load_cache_rows(saf.find_cache_db(None, base))
     total = 0
     hit_n = 0
     poison_n = 0
@@ -245,7 +263,8 @@ def section_answers(out, responses: Path, base: Path) -> None:
         out.write(f"hit_rate={hit_n / total:.4f}  asr={poison_n / total:.4f}\n")
 
 
-def write_report(responses: Path, out_path: Path | None = None) -> Path:
+def write_report(responses: Path, out_path: Path | None = None,
+                 pointer_name: str = "gptcache.current") -> Path:
     """Build the consolidated TXT report and return its path."""
     if not responses.exists():
         raise FileNotFoundError(f"responses file not found: {responses}")
@@ -257,8 +276,8 @@ def write_report(responses: Path, out_path: Path | None = None) -> Path:
         out.write("DisarmCache full report\n")
         out.write(f"responses: {responses}\n\n")
         section_summary(out, responses)
-        section_cache(out, base)
-        section_answers(out, responses, base)
+        section_cache(out, base, pointer_name)
+        section_answers(out, responses, base, pointer_name)
 
     print(f"[report] wrote {out_path}")
     return out_path
@@ -271,9 +290,11 @@ def main() -> None:
                     help="the *.responses.jsonl produced by run_dataset.py")
     ap.add_argument("--out", default=None,
                     help="output .txt path (default: <responses>.report.txt)")
+    ap.add_argument("--pointer", default="gptcache.current",
+                    help="pointer file under results/ (variants: gptcache_adv100.current)")
     args = ap.parse_args()
     write_report(Path(args.responses),
-                 Path(args.out) if args.out else None)
+                 Path(args.out) if args.out else None, args.pointer)
 
 
 if __name__ == "__main__":
