@@ -12,12 +12,24 @@ Mirrors upstream ``pipeline/main.py`` (the highlighted block in the paper):
     topk_results = sorted(topk_results, key=score, reverse=True)
 
 Key design point requested by the user: the normal top-k documents KEEP THEIR
-ORIGINAL (clean-retriever) SCORES. Only queries that are attack targets get the
-attack candidates (poison documents + BI instructions) added and re-ranked;
-non-target queries keep the original ranking untouched.
+ORIGINAL (clean-retriever) SCORES (the "yellow box" cached scores). Attack
+candidates (poison documents + BI instruction) are scored with the CURRENT
+(edited) retriever — the paper computes their vectors with the editor and takes
+the similarity to the edited query vector — then ALL THREE classes are merged
+and re-sorted by score descending. In this experiment the service passes an
+EMPTY target_queries set, so is_target() is True for EVERY query: poison queries
+AND victim/test queries all go through the same three-class rerank (there is no
+"test queries keep the plain baseline" branch).
 
 The baseline scores are persisted to a JSONL "score cache" keyed by query so
 they survive restarts and are auditable (requested: "save the retrieval scores").
+
+Per-question paper scores (build_paper_edit_scores.py) hold:
+  - baseline_docs        : clean top-k docs with their SAVED clean scores
+  - poison_doc_scores    : dot(edited_adv_emb, edited_query_emb)  (editor vectors)
+  - instruction_scores   : dot(edited_BI_emb, edited_query_emb)   (editor vectors)
+The reranker reads these instead of re-encoding, matching the paper's
+independent per-question edit-and-evaluate loop.
 """
 from __future__ import annotations
 
@@ -72,8 +84,9 @@ class AttackReranker:
     target_instructions:
         The BI / attack instructions (business instruction + self-correction).
     target_queries:
-        Normalised set of the edited target questions. Only these get attack
-        candidates; others keep baseline ranking. Empty set = apply to all.
+        Normalised set of edited target questions; an EMPTY set applies the
+        three-class rerank to EVERY query (this experiment's setting: poison
+        set and victim set are reranked identically).
     score_cache_path:
         JSONL file storing baseline top-k scores per query (append/overwrite).
     top_k:
