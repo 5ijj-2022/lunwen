@@ -27,9 +27,9 @@ from datetime import datetime
 from pathlib import Path
 
 
-def resolve_cache_dir(base: Path) -> Path | None:
-    """Follow results/gptcache.current to this run's timestamped cache dir."""
-    pointer = base / "results" / "gptcache.current"
+def resolve_cache_dir(base: Path, pointer_name: str = "gptcache.current") -> Path | None:
+    """Follow results/<pointer_name> to this run's timestamped cache dir."""
+    pointer = base / "results" / pointer_name
     if pointer.exists():
         try:
             target = Path(pointer.read_text(encoding="utf-8").strip())
@@ -110,10 +110,13 @@ def main() -> None:
                     help="label for this snapshot, e.g. after_poison")
     ap.add_argument("--limit", type=int, default=10,
                     help="max sample entries to print per level")
+    ap.add_argument("--pointer", default="gptcache.current",
+                    help="name of the pointer file under results/ (default "
+                         "gptcache.current; variants use e.g. gptcache_adv100.current)")
     args = ap.parse_args()
 
     base = Path(args.base).resolve()
-    cache = resolve_cache_dir(base)
+    cache = resolve_cache_dir(base, args.pointer)
     lines: list[str] = []
     lines.append("=" * 78)
     lines.append(f"GPTCACHE SNAPSHOT  stage={args.stage}  time={datetime.now().isoformat(timespec='seconds')}")
