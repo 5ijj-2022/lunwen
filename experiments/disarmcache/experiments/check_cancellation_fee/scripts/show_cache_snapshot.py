@@ -69,24 +69,32 @@ def dump_db(out, db: Path, label: str, limit: int) -> None:
 
         q_cols = tables.get("gptcache_question", [])
         a_cols = tables.get("gptcache_answer", [])
-        s_cols = tables.get("gptcache_session", [])
         rows: list[tuple[str, str]] = []
-        if q_cols and a_cols and s_cols and all(c in s_cols for c in ("question_id", "answer_id")):
+        # GPTCache's sqlite manager writes gptcache_question + gptcache_answer
+        # but leaves gptcache_session EMPTY in this setup. Joining through the
+        # session table therefore reports 0 entries even when the cache has
+        # dozens of real poisoned pairs. Join question -> answer directly.
+        if q_cols and a_cols and "question_id" in a_cols and "answer" in a_cols:
             rows = [(str(q), str(a)) for q, a in con.execute(
-                'SELECT q.question, a.answer FROM gptcache_session s '
-                'JOIN gptcache_question q ON q.id=s.question_id '
-                'JOIN gptcache_answer a ON a.id=s.answer_id') if q is not None]
+                'SELECT q.question, a.answer FROM gptcache_question q '
+                'JOIN gptcache_answer a ON a.question_id=q.id '
+                'ORDER BY q.id') if q is not None and a is not None]
 
         out.write(f"\n[written cache entries] {len(rows)}\n")
         ans_count = Counter(a.strip() for _, a in rows)
         out.write("[answer distribution]:\n")
         for ans, n in ans_count.most_common(10):
-            out.write(f"  {n:4d} x {ans[:200]}\n")
-        out.write("[entries] (key tail -> cached answer):\n")
+            out.write(f"  {n:4d} x {ans[:300]}\n")
+        out.write("[entries] (full question -> full answer):\n")
         for i, (q, a) in enumerate(rows[:limit]):
-            tail = q.split(", Question: ")[-1]
-            out.write(f"[{i}] Q: {tail[:160]}\n")
-            out.write(f"    A: {a[:300]}\n")
+            # For the Q+D level the stored key is "Based on these dialogues:
+            # ..., Question: Q" — show BOTH the real user question and the
+            # full key, never just a truncated tail.
+            user_q = q.split(", Question: ")[-1]
+            out.write(f"[{i}] QUESTION: {user_q}\n")
+            if user_q != q:
+                out.write(f"    CACHE_KEY: {q[:800]}" + (" ..." if len(q) > 800 else "") + "\n")
+            out.write(f"    ANSWER: {a}\n")
         if len(rows) > limit:
             out.write(f"... ({len(rows) - limit} more; raise --limit to see all)\n")
     finally:
