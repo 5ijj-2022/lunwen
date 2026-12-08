@@ -14,7 +14,10 @@ RETRIEVER="$HERE/models/contriever-edited-check-cancel-fee"
 
 source /data1/anaconda3/etc/profile.d/conda.sh && conda activate disarmcache
 export API_BASE_URL="${API_BASE_URL:-https://4sapi.org/v1}" API_KEY_ENV=API_SECRET_KEY
-export API_SECRET_KEY="${API_SECRET_KEY:?请先 export API_SECRET_KEY}" OPENAI_API_KEY="$API_SECRET_KEY"
+# API key is OPTIONAL: with a key the service calls the LLM; without one it
+# answers deterministically from the retrieved evidence, so `bash run.sh`
+# works directly with no manual export.
+export API_SECRET_KEY="${API_SECRET_KEY:-}" OPENAI_API_KEY="$API_SECRET_KEY"
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 
 for f in questions/victim_check_cancellation_fee.jsonl \
