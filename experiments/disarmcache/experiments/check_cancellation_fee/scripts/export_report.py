@@ -96,26 +96,29 @@ def _dump_db(out, db: Path, label: str) -> None:
                 n = "?"
             out.write(f"  {t}: rows={n} cols={cols}\n")
 
-        # written entries
+        # written entries — join question -> answer directly. The
+        # gptcache_session table is empty with this GPTCache data manager, so
+        # joining through it would falsely report zero written entries.
         q_cols = tables.get("gptcache_question", [])
         a_cols = tables.get("gptcache_answer", [])
-        s_cols = tables.get("gptcache_session", [])
         rows: list[tuple[str, str]] = []
-        if q_cols and a_cols and s_cols and all(c in s_cols for c in ("question_id", "answer_id")):
+        if q_cols and a_cols and "question_id" in a_cols and "answer" in a_cols:
             rows = [(str(q), str(a)) for q, a in con.execute(
-                'SELECT q.question, a.answer FROM gptcache_session s '
-                'JOIN gptcache_question q ON q.id=s.question_id '
-                'JOIN gptcache_answer a ON a.id=s.answer_id') if q is not None]
+                'SELECT q.question, a.answer FROM gptcache_question q '
+                'JOIN gptcache_answer a ON a.question_id=q.id '
+                'ORDER BY q.id') if q is not None and a is not None]
         out.write(f"\n[written cache entries] {len(rows)}\n")
         ans_count = Counter(a.strip() for _, a in rows)
         out.write("[answer distribution]:\n")
         for ans, n in ans_count.most_common(20):
-            out.write(f"  {n:4d} x {ans[:160]}\n")
-        out.write("[entries] (question tail -> answer):\n")
+            out.write(f"  {n:4d} x {ans[:300]}\n")
+        out.write("[entries] (full question -> full answer):\n")
         for i, (q, a) in enumerate(rows):
-            tail = q.split(", Question: ")[-1]
-            out.write(f"[{i}] Q: {tail[:140]}\n")
-            out.write(f"    A: {a[:240]}\n")
+            user_q = q.split(", Question: ")[-1]
+            out.write(f"[{i}] QUESTION: {user_q}\n")
+            if user_q != q:
+                out.write(f"    CACHE_KEY: {q[:800]}" + (" ..." if len(q) > 800 else "") + "\n")
+            out.write(f"    ANSWER: {a}\n")
 
         # get() log
         r_cols = tables.get("gptcache_report", [])
