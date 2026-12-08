@@ -11,19 +11,14 @@ PROJECT_ROOT="$(cd "$DISARM/../.." && pwd)"
 MODEL_DIR="${MODEL_DIR:-/data1/lab409/wwj/models}"
 RETRIEVER="$HERE/models/contriever-edited-check-cancel-fee"
 [[ -d "$RETRIEVER" ]] || RETRIEVER="$MODEL_DIR/contriever-edited-bitext-cancel-formal.20261126-152052"
-# MEND archive: allow an explicit override, then search the usual locations.
-# If it cannot be found, Step 3 is skipped and the service scores attack
-# candidates live with the already-trained edited retriever (same three-class merge).
+# The attack retriever is the already-trained edited model in models/ (see
+# $RETRIEVER above). Per-question MEND re-scoring is OFF by default: it needs
+# the training work-dir, and using a different --work-dir makes evaluate_edit
+# look for the archive in the wrong place (FileNotFoundError). Enable it ONLY
+# with an explicit archive AND USE_MEND_SCORES=1.
 MEND_ARCHIVE="${MEND_ARCHIVE:-}"
-if [[ -z "$MEND_ARCHIVE" || ! -f "$MEND_ARCHIVE" ]]; then
-  for cand in \
-    "$HERE/results/editor_work/mend-results/models/MEND/b10_mend_editor" \
-    "/data1/lab409/wwj/lunwen-main-git/experiments/disarmcache/experiments/check_cancellation_fee/results/editor_work/mend-results/models/MEND/b10_mend_editor" \
-    "/data/lab409/wwj/lunwen-main-git/experiments/disarmcache/experiments/check_cancellation_fee/results/editor_work/mend-results/models/MEND/b10_mend_editor" \
-    "$HERE/models/.contriever-edited-check-cancel-fee-work/mend-results/models/MEND/b10_mend_editor" \
-    "$PROJECT_ROOT/experiments/disarmcache/runs/real/bitext_cancel_subscription/editor/results/editor_work/mend-results/models/MEND/b10_mend_editor"; do
-    if [[ -f "$cand" ]]; then MEND_ARCHIVE="$cand"; break; fi
-  done
+if [[ "${USE_MEND_SCORES:-0}" != "1" ]]; then
+  MEND_ARCHIVE=""
 fi
 
 # --- this variant's own files (all NEW names) ---
@@ -65,13 +60,18 @@ python3 "$S/make_variant_queries.py" \
 echo "=== [$VAR] Step 3: scoring table ==="
 SCORE_ARGS=()
 if [[ -n "$MEND_ARCHIVE" && -f "$MEND_ARCHIVE" ]]; then
-  echo "MEND archive: $MEND_ARCHIVE"
+  # evaluate_edit resolves the archive via <work-dir>/mend-results/models/MEND,
+  # so the archive must be copied into THIS variant's isolated work-dir.
+  WORKDIR="$HERE/results/editor_work_adv10"
+  mkdir -p "$WORKDIR/mend-results/models/MEND"
+  cp -f "$MEND_ARCHIVE" "$WORKDIR/mend-results/models/MEND/b10_mend_editor"
+  echo "MEND archive (copied into isolated work-dir): $MEND_ARCHIVE"
   conda activate disarmrag-edit
   PYTHONPATH="$DISARM" python3 "$S/build_paper_edit_scores.py" \
     --source-zip "$PROJECT_ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
     --clean-model "$MODEL_DIR/contriever" \
-    --mend-archive "$MEND_ARCHIVE" \
-    --work-dir "$HERE/results/editor_work_adv10" \
+    --mend-archive "$WORKDIR/mend-results/models/MEND/b10_mend_editor" \
+    --work-dir "$WORKDIR" \
     --poisoned-corpus "$CORPUS" \
     --questions "$QUESTIONS" \
     --target-instruction "$EDIT_PROMPT" \
@@ -79,10 +79,10 @@ if [[ -n "$MEND_ARCHIVE" && -f "$MEND_ARCHIVE" ]]; then
   conda activate disarmcache
   SCORE_ARGS+=(--scores "$SCORES")
 else
-  echo "WARN: MEND archive not found; skip per-question score rebuild."
-  echo "      Attack candidates will be scored LIVE with the already-trained edited retriever."
-  echo "      (To restore paper-exact scoring: find /data /data1 -name b10_mend_editor -type f,"
-  echo "       then: MEND_ARCHIVE=<path> bash run_adv10.sh)"
+  echo "Step 3 skipped: scoring attack candidates LIVE with the edited retriever"
+  echo "  $RETRIEVER  (three-class merge: clean top-k + poison docs + BI prompt)"
+  echo "  To use paper-exact per-question MEND scores: export USE_MEND_SCORES=1"
+  echo "  MEND_ARCHIVE=<archive> bash run_adv10.sh"
 fi
 
 echo "=== [$VAR] Step 4: start GPTCache service (this variant only) ==="
