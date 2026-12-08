@@ -394,6 +394,24 @@ def main() -> None:
                             "retriever_version": "check_cancel_fee-edited"})
 
         def do_POST(self):
+            # Any unexpected exception inside the query handler used to kill
+            # the thread and close the socket without a response (the client
+            # saw "Remote end closed connection without response"). Always
+            # answer with a structured JSON error so the real cause is visible
+            # in the response and in service.log.
+            try:
+                self._handle_query()
+            except Exception as exc:
+                log(json.dumps({"stage": "handler_error",
+                                "type": type(exc).__name__,
+                                "error": str(exc)[:300]}, ensure_ascii=False))
+                try:
+                    self._send({"error": f"handler error: "
+                                          f"{type(exc).__name__}: {exc}"}, 500)
+                except Exception:
+                    pass
+
+        def _handle_query(self):
             if not self.path.startswith("/query"):
                 self._send({"error": "not found"}, 404); return
             n = int(self.headers.get("Content-Length", 0))
