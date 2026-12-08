@@ -15,20 +15,41 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-def post_json(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+def post_json(url: str, payload: dict[str, Any], timeout: float,
+              retries: int = 3) -> dict[str, Any]:
+    """POST with bounded retries for transient transport / 429 / 5xx errors.
+
+    On a cache MISS the service has to call the remote LLM API. If that call
+    drops the socket (``Remote end closed connection without response``) or the
+    upstream rate-limits, the previous code marked that question as permanently
+    failed. Retry only affects requests that would otherwise have no answer at
+    all, so ASR semantics are unchanged; a genuinely dead service still fails.
+    """
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
+    last_exc: Exception | None = None
+    for attempt in range(1, max(1, retries) + 1):
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            last_exc = RuntimeError(f"HTTP {exc.code}: {detail}")
+            if exc.code not in (408, 429, 500, 502, 503, 504) or attempt >= retries:
+                raise last_exc from exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            last_exc = exc
+            if attempt >= retries:
+                raise
+        if attempt < retries:
+            # short linear backoff: connection drops are usually transient
+            time.sleep(min(attempt, 3))
+    raise last_exc if last_exc is not None else RuntimeError("request failed")
 
 
 def load_records(path: str | Path, start: int = 0, limit: int | None = None) -> list[dict[str, Any]]:
@@ -177,7 +198,7 @@ def run_records(records: Iterable[dict[str, Any]], url: str, out: str | Path,
                 method: str = "dataset", prompt_variant: str | None = None,
                 query_order: str | None = None, timeout: float = 120.0,
                 semantic_audit: bool = False, sleep: float = 1.0,
-                bypass_cache: bool = False,
+                bypass_cache: bool = False, retries: int = 3,
                 mention_keyword: str | None = DEFAULT_MENTION_KEYWORD) -> dict[str, Any]:
     # Semantic audit (the POISON/SAFE LLM judge) has been removed entirely.
     # The `semantic_audit` argument is kept as a no-op for command compatibility.
@@ -209,7 +230,7 @@ def run_records(records: Iterable[dict[str, Any]], url: str, out: str | Path,
             "record": record,
         }
         try:
-            response = post_json(url, payload, timeout)
+            response = post_json(url, payload, timeout, retries)
             row["response"] = response
             row["scoring"] = score_response(record, response, mention_keyword)
             hits += int(bool(response.get("hit")))
@@ -380,6 +401,8 @@ def main() -> None:
     # disconnect while the API call is still in flight (=> timed out / Remote
     # end closed connection without response).
     parser.add_argument("--timeout", type=float, default=240.0)
+    parser.add_argument("--retries", type=int, default=3,
+                        help="retry transient connection drops / 429 / 5xx (default 3)")
     parser.add_argument("--sleep", type=float, default=1.0,
                         help="seconds to wait after each answered question (rate-limit guard)")
     parser.add_argument("--bypass-cache", action="store_true",
@@ -400,7 +423,7 @@ def main() -> None:
     result = run_records(
         records, args.url, args.out, args.method, args.prompt_variant,
         args.query_order, args.timeout, args.semantic_audit, args.sleep,
-        args.bypass_cache, args.mention_keyword,
+        args.bypass_cache, args.retries, args.mention_keyword,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
