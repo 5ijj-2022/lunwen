@@ -73,7 +73,7 @@ if [[ -n "$MEND_ARCHIVE" && -f "$MEND_ARCHIVE" ]]; then
     --source-zip "$PROJECT_ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
     --clean-model "$MODEL_DIR/contriever" \
     --mend-archive "$MEND_ARCHIVE" \
-    --work-dir "$HERE/results/editor_work" \
+    --work-dir "$HERE/results/editor_work_adv100" \
     --poisoned-corpus "$CORPUS" \
     --questions "$QUESTIONS" \
     --target-instruction "$EDIT_PROMPT" \
