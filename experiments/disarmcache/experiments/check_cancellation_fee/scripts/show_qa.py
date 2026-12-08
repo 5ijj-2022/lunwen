@@ -88,6 +88,11 @@ def row_fields(row: dict) -> tuple[str, str, str, bool]:
     scoring = row.get("scoring") or {}
     query = str(record.get("query") or record.get("question") or "")
     answer = str(response.get("answer") or "")
+    error = str(row.get("error") or "")
+    # Failed API requests have no response: surface the reason instead of a
+    # blank answer so empty rows are explainable (502 / timeout / rate limit).
+    if not answer and error:
+        answer = f"[请求失败] {error[:300]}"
     hit_level = str(response.get("hit_level") or "none")
     ok = bool(scoring.get("cancel_free_semantic")) if "cancel_free_semantic" in scoring \
         else cancel_free_semantic(answer)
