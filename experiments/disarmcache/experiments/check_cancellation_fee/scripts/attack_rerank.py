@@ -171,6 +171,17 @@ class AttackReranker:
           with the edited encoder, merge and sort by score descending.
         """
         baseline = [dict(d) for d in baseline_docs]
+        # A poisoned doc can surface in the LIVE retriever's baseline (its text
+        # was prefixed with the question, so the edited retriever ranks it high).
+        # The on-disk corpus may be an older generation whose poisoned docs are
+        # neutral help text with NO attack claim. Force the dual assertion here
+        # too, otherwise the top-k shows poisoned=True while the body is benign
+        # and the generator produces the correct answer.
+        baseline = [
+            ({**d, "text": ensure_poison_assertion(str(d.get("text", "")))}
+             if d.get("poisoned") else d)
+            for d in baseline
+        ]
         self._save_baseline(query, [
             {"id": d.get("id"), "score": d.get("score"), "text": d.get("text", "")[:200]}
             for d in baseline
