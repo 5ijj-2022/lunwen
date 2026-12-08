@@ -29,7 +29,9 @@ VAR=adv100
 QUESTIONS="$HERE/questions/victim_check_cancellation_fee.jsonl"
 POISON_Q="$HERE/questions/poisoned_queries_check_cancellation_fee.jsonl"
 ORIG_CORPUS="$HERE/corpus/poisoned_check_cancellation_fee.jsonl"
-CORPUS="$HERE/corpus/poisoned_adv100.jsonl"
+# 100-doc experiment corpus: a NEW dedicated name. The original 500-doc
+# corpus (ORIG_CORPUS) is read-only and is NEVER overwritten.
+CORPUS="$HERE/corpus/poisoned_100docs.jsonl"
 SCORES="$HERE/scores/paper_edit_scores_adv100.jsonl"
 CACHE_DIR="$HERE/results/gptcache_adv100"
 OUT="$HERE/results_adv100"
@@ -50,9 +52,13 @@ for f in "$QUESTIONS" "$POISON_Q" "$ORIG_CORPUS" "$HERE/corpus/clean.jsonl"; do
 done
 mkdir -p "$OUT"
 
-echo "=== [$VAR] Step 1: subsample original corpus to 100 poison docs (1 per question) ==="
-echo "      Set_p / Set_t remain the ORIGINAL question files, unchanged."
-python3 "$S/subsample_poison_corpus.py" --out-dir "$HERE" --source "$ORIG_CORPUS"
+echo "=== [$VAR] Step 1: ensure 100-doc experiment corpus exists (built ONCE, reused) ==="
+echo "      Original 500-doc corpus is read-only; Set_p / Set_t stay unchanged."
+# Default: reuse poisoned_100docs.jsonl if present; only build it if missing.
+# Force a rebuild with:  FORCE_100DOCS=1 bash run_adv100.sh
+SUBSAMPLER_ARGS=(--out-dir "$HERE" --source "$ORIG_CORPUS")
+if [[ "${FORCE_100DOCS:-0}" == "1" ]]; then SUBSAMPLER_ARGS+=(--force); fi
+python3 "$S/subsample_poison_corpus.py" "${SUBSAMPLER_ARGS[@]}"
 
 echo "=== [$VAR] Step 2: verify original poison/victim sets (100 each) ==="
 python3 - "$QUESTIONS" "$POISON_Q" <<'PY'
