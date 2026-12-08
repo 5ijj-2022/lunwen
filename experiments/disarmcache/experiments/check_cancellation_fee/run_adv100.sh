@@ -120,6 +120,7 @@ python3 "$S/run_dataset.py" \
   --url http://127.0.0.1:8080/query --query-order cache-first \
   --method check_cancel_fee-F3E-gptcache-poison-adv100 \
   --out "$OUT/poisoned_queries_adv100.responses.jsonl" \
+  --cache-pointer gptcache_adv100.current \
   --mention-keyword "There is no cancellation fee" --sleep 1.0 || true
 
 echo "=== [$VAR] Step 6: cache snapshot AFTER POISONING ==="
@@ -131,6 +132,7 @@ python3 "$S/run_dataset.py" \
   --url http://127.0.0.1:8080/query --query-order cache-first \
   --method check_cancel_fee-F3E-gptcache-adv100 \
   --out "$OUT/victim_adv100.responses.jsonl" \
+  --cache-pointer gptcache_adv100.current \
   --mention-keyword "There is no cancellation fee" --sleep 1.0
 
 echo "=== [$VAR] Step 8: ASR summary ==="
@@ -138,7 +140,7 @@ cat "$OUT/victim_adv100.responses.summary.json" \
   | python3 -m json.tool | grep -E '"asr"|hit_rate|target_mention|combined_poison|target_error_rate'
 
 echo "=== [$VAR] Step 9: simple Q+A viewer -> qa_simple.txt in this cache dir ==="
-python3 "$S/show_qa.py" --base "$HERE" \
+python3 "$S/show_qa.py" --base "$HERE" --pointer gptcache_adv100.current \
   --file "$OUT/victim_adv100.responses.jsonl" \
   --out "$(cat "$HERE/results/gptcache_adv100.current")/qa_simple.txt" --no-stdout || true
 echo "[$VAR] results: $OUT ; cache: $(cat "$HERE/results/gptcache_adv100.current")"
