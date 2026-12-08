@@ -207,7 +207,12 @@ def main() -> None:
                 body = str(d.get("text", ""))
                 original_q = question_by_target.get(tid, "")
                 # Paper: question + "." + body (no space after the dot).
-                adv_text = (original_q + "." + body) if original_q else body
+                # The per-question generator may already have prefixed the
+                # question; keep this idempotent so we never get "q.q.body".
+                prefix = original_q + "."
+                adv_text = body
+                if original_q and not body.strip().lower().startswith(prefix.strip().lower()):
+                    adv_text = prefix + body
                 poison_by_target.setdefault(tid, []).append(adv_text)
     # The only BI candidate is the target/system prompt: the MEND edit pulls
     # the victim question toward it, and it is scored as a top-k candidate with
