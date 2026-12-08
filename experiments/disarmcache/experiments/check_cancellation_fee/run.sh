@@ -67,6 +67,9 @@ python3 "$S/run_dataset.py" \
   --out "$HERE/results/poisoned_queries_check_cancellation_fee.responses.jsonl" \
   --mention-keyword "There is no cancellation fee" --sleep 1.0 || true
 
+echo "=== cache snapshot AFTER POISONING (both levels) ==="
+python3 "$S/show_cache_snapshot.py" --base "$HERE" --stage after_poison --limit 10
+
 echo "=== run victim set (evaluate) ==="
 python3 "$S/run_dataset.py" \
   --questions "$HERE/questions/victim_check_cancellation_fee.jsonl" \
