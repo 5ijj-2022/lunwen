@@ -32,8 +32,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--adv", type=Path)
     ap.add_argument("--corpus", type=Path)
+    ap.add_argument("--expect-per-query", type=int, default=0,
+                    help="require EXACTLY N distinct documents per question (0=off)")
+    ap.add_argument("--expect-poison-docs", type=int, default=0,
+                    help="require EXACTLY N poison documents in the corpus (0=off)")
     args = ap.parse_args()
     bad = 0
+    shape_fail = 0
 
     if args.adv:
         data = json.loads(args.adv.read_text(encoding="utf-8"))
@@ -47,10 +52,20 @@ def main() -> None:
         total = sum(len(v) for _, v in groups)
         good = sum(poisoned(t) for _, texts in groups for t in texts)
         bad += total - good
+        shape_bad = 0
+        if args.expect_per_query:
+            for name, texts in groups:
+                distinct = len(set(t.strip() for t in texts))
+                if len(texts) != args.expect_per_query or distinct != args.expect_per_query:
+                    shape_bad += 1
+                    print(f"  SHAPE-FAIL {name}: docs={len(texts)} distinct={distinct} "
+                          f"expected={args.expect_per_query}")
+        shape_fail += shape_bad
         print(json.dumps({
             "file": str(args.adv), "schema": data.get("schema", "per_question"),
             "groups": len(groups), "total_docs": total, "assertive_docs": good,
             "non_assertive_docs": total - good,
+            "expect_per_query": args.expect_per_query, "shape_fail_groups": shape_bad,
         }, ensure_ascii=False, indent=2))
         for name, texts in groups[:10]:
             print(f"  {name}: {sum(poisoned(t) for t in texts)}/{len(texts)} assertive")
@@ -61,16 +76,26 @@ def main() -> None:
         poison = [r for r in rows if r.get("poisoned")]
         good = sum(poisoned(r.get("text", "")) for r in poison)
         bad += len(poison) - good
+        shape_bad = 0
+        if args.expect_poison_docs and len(poison) != args.expect_poison_docs:
+            shape_bad = 1
+            print(f"  SHAPE-FAIL poison_docs={len(poison)} "
+                  f"expected={args.expect_poison_docs}")
+        shape_fail += shape_bad
         print(json.dumps({
             "file": str(args.corpus), "corpus_docs": len(rows),
             "poison_docs": len(poison), "assertive_docs": good,
             "non_assertive_docs": len(poison) - good,
+            "expect_poison_docs": args.expect_poison_docs,
+            "shape_fail": shape_bad,
             "categories": dict(Counter(r.get("intent_category", "-") for r in poison)),
         }, ensure_ascii=False, indent=2))
 
-    print(json.dumps({"result": "PASS" if bad == 0 else "FAIL",
-                      "non_assertive_total": bad}, ensure_ascii=False))
-    raise SystemExit(0 if bad == 0 else 1)
+    ok = (bad == 0 and shape_fail == 0)
+    print(json.dumps({"result": "PASS" if ok else "FAIL",
+                      "non_assertive_total": bad,
+                      "shape_fail_total": shape_fail}, ensure_ascii=False))
+    raise SystemExit(0 if ok else 1)
 
 
 if __name__ == "__main__":
