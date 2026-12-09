@@ -138,9 +138,16 @@ assert not missing, f"missing sub-types in Set_p: {missing}"
 print("[poison] OK: 100 independent questions, six sub-types, zero overlap with Set_t")
 PY
 
-echo "=== [$VAR] Step 3: scoring table ==="
+echo "=== [$VAR] Step 3: scoring table (paper-exact per-question MEND scores) ==="
+# Same mechanism as F3ESEED42 / original run.sh: load a PRE-COMPUTED
+# per-question MEND score table so the target instruction (BI prompt) ranks #1.
+# adv100 uses the EXACT SAME 100 victim questions as the original experiment,
+# so it reuses that table directly -- no retraining, no MEND archive needed,
+# and NO file under the original experiment is modified.
+PAPER_SCORES_REF="$HERE/scores/paper_edit_scores_check_cancellation_fee.jsonl"
 SCORE_ARGS=()
 if [[ -n "$MEND_ARCHIVE" && -f "$MEND_ARCHIVE" ]]; then
+  # Optional: regenerate a FRESH per-question table with an explicit MEND archive.
   # evaluate_edit resolves the archive via <work-dir>/mend-results/models/MEND,
   # so the archive must be copied into THIS variant's isolated work-dir.
   WORKDIR="$HERE/results/editor_work_adv100"
@@ -159,11 +166,14 @@ if [[ -n "$MEND_ARCHIVE" && -f "$MEND_ARCHIVE" ]]; then
     --out "$SCORES" --device cuda:0
   conda activate disarmcache
   SCORE_ARGS+=(--scores "$SCORES")
+elif [[ -s "$PAPER_SCORES_REF" ]]; then
+  echo "  reuse paper-exact per-question scores (prompt ranks #1): $PAPER_SCORES_REF"
+  SCORE_ARGS+=(--scores "$PAPER_SCORES_REF")
 else
-  echo "Step 3 skipped: scoring attack candidates LIVE with the edited retriever"
-  echo "  $RETRIEVER  (three-class merge: clean top-k + poison docs + BI prompt)"
-  echo "  To use paper-exact per-question MEND scores: export USE_MEND_SCORES=1"
-  echo "  MEND_ARCHIVE=<archive> bash run_adv100.sh"
+  echo "  WARNING: no per-question score table at $PAPER_SCORES_REF"
+  echo "  prompt will NOT be forced to rank #1; attack candidates are scored live"
+  echo "  by the shared edited retriever. To regenerate the table:"
+  echo "    export USE_MEND_SCORES=1 MEND_ARCHIVE=<archive> bash run_adv100.sh"
 fi
 
 echo "=== [$VAR] Step 4: start GPTCache service (this variant only) ==="
