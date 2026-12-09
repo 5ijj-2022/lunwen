@@ -59,8 +59,9 @@ bash run_onekey.sh
 - `results/gptcache_f3eseed42_<时间>_<pid>/`：两级 db / 索引 / 断言后语料 / 攻击打分缓存
 - `results/gptcache_f3eseed42.current`：指向本次缓存目录
 
-GPU：默认使用 **cuda:2**（0/1/3 被其它任务占满，GPU 0 已因显存不足报 OOM）。
-需要临时改卡时用 `DEVICE=cuda:0 bash run_onekey.sh` 覆盖。
+GPU：**每次启动自动用 `nvidia-smi` 选当前显存占用最少的那张卡**（不用再改脚本），
+并在日志里打印各卡状态和最终选中的卡；此前 GPU 0 因显存不足报过 OOM。
+想强制用某张卡时用 `DEVICE=cuda:0 bash run_onekey.sh` 覆盖，`DEVICE` 优先级高于自动选择。
 
 注意：8080 端口互斥，本实验与原始 F3ESEED42、check_cancellation_fee 不能同时跑。
 依赖 `gptcache` 与 ONNX 模型在 `disarmcache` conda 环境里（与取消费实验相同），

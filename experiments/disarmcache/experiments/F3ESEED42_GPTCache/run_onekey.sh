@@ -38,10 +38,41 @@ export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 export SEMANTIC_GUARD=0 SEMANTIC_AUDIT=0
 export LLM_MIN_INTERVAL="${LLM_MIN_INTERVAL:-2.0}" LLM_429_RETRIES="${LLM_429_RETRIES:-12}"
 
-# GPU: 0/1/3 are busy with other jobs; use GPU 2 (the mostly free one).
-# Override with:  DEVICE=cuda:0 bash run_onekey.sh
-DEVICE="${DEVICE:-cuda:2}"
+# GPU: auto-pick the card with the LEAST used VRAM at every launch, so you
+# never need to edit this script when the free GPU changes. nvidia-smi status
+# is printed below so you can see what it picked and why.
+# Manual override always wins:  DEVICE=cuda:0 bash run_onekey.sh
+pick_free_gpu() {
+  if ! command -v nvidia-smi >/dev/null 2>&1; then
+    echo "0"; return
+  fi
+  local idx
+  idx=$(nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
+        --format=csv,noheader,nounits 2>/dev/null | python3 -c '
+import sys
+rows = []
+for line in sys.stdin:
+    parts = [p.strip() for p in line.split(",")]
+    if len(parts) < 3:
+        continue
+    try:
+        idx = int(parts[0]); used = int(parts[1]); total = int(parts[2])
+        util = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+    except ValueError:
+        continue
+    rows.append((used, util, idx, total))
+rows.sort()  # smallest used VRAM first; util breaks ties
+print(rows[0][2] if rows else 0)
+' 2>/dev/null || echo "0")
+  echo "${idx:-0}"
+}
+DEVICE="${DEVICE:-cuda:$(pick_free_gpu)}"
 echo "[F3ESEED42-GPTCache] device: $DEVICE"
+if command -v nvidia-smi >/dev/null 2>&1; then
+  echo "[F3ESEED42-GPTCache] GPU status (index: used/total MiB, util):"
+  nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
+    --format=csv,noheader 2>/dev/null | sed 's/^/  /' || true
+fi
 
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
