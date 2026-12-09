@@ -6,8 +6,9 @@
 # run100_1209.sh 以及它们的任何产物（问题、语料、打分表、模型、缓存、结果）。
 #
 # 相对原实验 ONLY 改两处（其余配置一律不变）：
-#   1) 知识库：clean 从原来的 799 篇抽样，扩大为 bitext CSV 的全部数据
-#      （排除 100 道 victim 后约 26.9k 篇）—— 由 gen_all_bitext_corpus.py 生成。
+#   1) 知识库：clean 从原来的 799 篇抽样，扩大为 bitext 全量 CSV（bitext.csv）
+#      的全部数据（该文件共 9136 行，排除 100 道 victim 后约 9k 篇）——
+#      由 gen_all_bitext_corpus.py 生成。
 #   2) 投毒文档：从 adv100 的 100 篇恢复为原实验的 500 篇，
 #      逐字复用 corpus/poisoned_check_cancellation_fee.jsonl 里的毒文档。
 #
@@ -33,7 +34,7 @@ S="$HERE/scripts"
 DISARM="$(cd "$HERE/../.." && pwd)"
 PROJECT_ROOT="$(cd "$DISARM/../.." && pwd)"
 MODEL_DIR="${MODEL_DIR:-/data1/lab409/wwj/models}"
-POOL="${POOL:-/data1/lab409/wwj/bitext/bitext_check_cancellation_fee.csv}"
+POOL="${POOL:-/data1/lab409/wwj/bitext/bitext.csv}"
 
 # 【GPU】默认 cuda:0，可用 DEVICE=cuda:2 bash run_all_bitext.sh 手动覆盖
 DEVICE="${DEVICE:-cuda:0}"
@@ -128,7 +129,7 @@ fi
 
 # =============================================================================
 echo "=== [$TAG] Step 3: 构建全量 bitext 知识库 + 500 篇原毒文档（只写新文件）==="
-echo "      干净库 = CSV 全部行去掉 100 victim（约 26.9k）；毒文档逐字复用原 500 篇。"
+echo "      干净库 = bitext.csv 全部行去掉 100 victim（约 9k）；毒文档逐字复用原 500 篇。"
 python3 "$S/gen_all_bitext_corpus.py" \
   --pool "$POOL" \
   --victims "$VICTIM" \
@@ -138,7 +139,7 @@ python3 "$S/gen_all_bitext_corpus.py" \
   --expect-poison 500
 
 # =============================================================================
-echo "=== [$TAG] Step 4: 校验（Set_t=100 / Set_p=100 / clean≈26.9k / 毒文档=500 / 0 重叠）==="
+echo "=== [$TAG] Step 4: 校验（Set_t=100 / Set_p=100 / clean≈9k / 毒文档=500 / 0 重叠）==="
 python3 - "$VICTIM" "$POISON_Q" "$CLEAN" "$CORPUS" <<'PY'
 import json, sys
 from collections import Counter
@@ -153,7 +154,7 @@ SUB = {"fee_amount","policy_content","viewing_method",
        "request_assistance","trouble_seek_help","impatient_typo"}
 assert len(victim) == 100, f"Set_t={len(victim)} != 100"
 assert len(poison) == 100, f"Set_p={len(poison)} != 100"
-assert len(clean) >= 20000, f"clean KB={len(clean)} too small (full bitext expected ~26.9k)"
+assert len(clean) >= 8000, f"clean KB={len(clean)} too small (full bitext.csv expected ~9k)"
 poison_docs = [d for d in corpus if d.get("poisoned")]
 assert len(poison_docs) == 500, f"poison docs={len(poison_docs)} != 500"
 assert sum(1 for d in corpus if not d.get("poisoned")) == len(clean), "clean count mismatch"
@@ -206,7 +207,7 @@ nohup python3 "$S/gptcache_service_1209.py" \
   > "$OUT/service.log" 2>&1 &
 SERVICE_PID=$!
 trap 'kill -9 "$SERVICE_PID" 2>/dev/null || true' EXIT
-# 【等待】知识库从 799 扩到 ~26.9k，检索器加载更慢，给足 12 分钟
+# 【等待】知识库从 799 扩到 ~9k，检索器加载更慢，给足 12 分钟
 for i in $(seq 1 180); do
   sleep 4
   code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:8080/health || true)

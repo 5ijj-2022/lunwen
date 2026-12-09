@@ -6,7 +6,8 @@ every pre-existing file; it writes two NEW files with dedicated names:
 
   corpus/clean_all_bitext.jsonl
       every bitext CSV row except the 100 original victim questions
-      (~26.9k clean documents, instead of the old 799-sample clean KB)
+      (full bitext.csv has ~9.1k rows -> ~9k clean docs, far larger than the
+      old 799-sample clean KB)
 
   corpus/poisoned_all_bitext_500docs.jsonl
       the new full clean KB + the EXACT 500 poison documents taken from the
@@ -16,7 +17,7 @@ every pre-existing file; it writes two NEW files with dedicated names:
 Usage (server)::
 
     python3 scripts/gen_all_bitext_corpus.py \
-      --pool /data1/lab409/wwj/bitext/bitext_check_cancellation_fee.csv \
+      --pool /data1/lab409/wwj/bitext/bitext.csv \
       --victims questions/victim_check_cancellation_fee.jsonl \
       --orig-poisoned corpus/poisoned_check_cancellation_fee.jsonl \
       --out-clean corpus/clean_all_bitext.jsonl \
@@ -57,8 +58,9 @@ def main() -> None:
     ap.add_argument("--out-corpus", required=True, type=Path)
     ap.add_argument("--expect-poison", type=int, default=500,
                     help="must match the original experiment's poison-doc count")
-    ap.add_argument("--min-clean", type=int, default=20000,
-                    help="sanity floor: full bitext KB must be far larger than 799")
+    ap.add_argument("--min-clean", type=int, default=8000,
+                    help="sanity floor: full bitext.csv has ~9136 rows; "
+                         "8000 verifies the whole CSV was used (old KB=799)")
     args = ap.parse_args()
 
     for p in (args.pool, args.victims, args.orig_poisoned):
