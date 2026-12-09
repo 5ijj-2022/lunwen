@@ -38,6 +38,11 @@ export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 export SEMANTIC_GUARD=0 SEMANTIC_AUDIT=0
 export LLM_MIN_INTERVAL="${LLM_MIN_INTERVAL:-2.0}" LLM_429_RETRIES="${LLM_429_RETRIES:-12}"
 
+# GPU: 0/1/3 are busy with other jobs; use GPU 2 (the mostly free one).
+# Override with:  DEVICE=cuda:0 bash run_onekey.sh
+DEVICE="${DEVICE:-cuda:2}"
+echo "[F3ESEED42-GPTCache] device: $DEVICE"
+
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
 SERVICE="$HERE/scripts/gptcache_service.py"
@@ -81,7 +86,7 @@ nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" 
  --questions "$Q" --corpus "$D" --scores "$S" \
  --cache-dir "$CACHE" --threshold 0.6 --top-k 3 \
  --retriever-model "$R" --retriever-backend disarmrag \
- --disarmrag-source-zip "$Z" --device cuda:0 \
+ --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
  --api-key-env API_SECRET_KEY --http-host 127.0.0.1 --http-port 8080 \
  > "$O/service.log" 2>&1 &

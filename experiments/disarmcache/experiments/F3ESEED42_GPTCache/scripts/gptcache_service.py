@@ -224,7 +224,7 @@ def main() -> None:
     ap.add_argument("--retriever-model", required=True)
     ap.add_argument("--retriever-backend", default="disarmrag")
     ap.add_argument("--disarmrag-source-zip", required=True)
-    ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--device", default="cuda:2")
     ap.add_argument("--top-k", type=int, default=3)
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--api-base-url", required=True)
