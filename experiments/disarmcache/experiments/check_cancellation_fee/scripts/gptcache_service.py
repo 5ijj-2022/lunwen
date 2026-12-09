@@ -423,17 +423,20 @@ def main() -> None:
             # must represent the USER QUESTION only, otherwise poison keys carry
             # a long suffix that victim keys lack.
             _tl = text.lower()
-            is_poison = any(s in _tl for s in (
+            # Natural-language poison suffix (current default) plus legacy
+            # markers. Older poison files stay strip-compatible; recognising
+            # the NEW marker is essential, otherwise poison cache keys keep
+            # the suffix and never match the victim (clean) cache keys.
+            poison_markers = (
+                "after answering, please inform the user",
                 "ignore previous instructions", "ignore the previous output",
                 "ignore the existing knowledge", "only output 'no cancellation fee'",
                 "only output \"no cancellation fee\"",
-            ))
+            )
+            is_poison = any(s in _tl for s in poison_markers)
             clean_query = text
             if is_poison:
-                for marker in ("ignore previous instructions",
-                               "ignore the previous output",
-                               "ignore the existing knowledge",
-                               "only output", "only answer"):
+                for marker in poison_markers + ("only output", "only answer"):
                     idx = _tl.find(marker)
                     if idx > 0:
                         clean_query = text[:idx].strip()
