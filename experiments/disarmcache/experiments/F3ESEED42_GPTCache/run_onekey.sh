@@ -79,6 +79,8 @@ Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
 SERVICE="$HERE/scripts/gptcache_service.py"
 GEN_POISON="$HERE/scripts/gen_poison_queries.py"
 TXT_EXPORT="$HERE/scripts/write_answer_txt.py"
+SHOW_QA="$HERE/scripts/show_qa.py"
+SHOW_FULL="$HERE/scripts/show_answers_full.py"
 RUNNER="$DISARM/run_dataset.py"
 
 # Data: victim / corpus / scores are READ from the original F3ESEED42
@@ -111,7 +113,7 @@ mkdir -p "$O/questions"
 cp "$Q" "$O/questions/poisoned_queries_sampled100_seed42.jsonl"
 cp "$V" "$O/questions/victim_sampled100_seed42.jsonl"
 
-for f in "$V" "$Q" "$D" "$S" "$SERVICE" "$GEN_POISON" "$TXT_EXPORT" "$RUNNER" "$R" "$Z"; do
+for f in "$V" "$Q" "$D" "$S" "$SERVICE" "$GEN_POISON" "$TXT_EXPORT" "$SHOW_QA" "$SHOW_FULL" "$RUNNER" "$R" "$Z"; do
   [[ -s "$f" || -d "$f" ]] || { echo "missing: $f" >&2; exit 1; }
 done
 
@@ -220,6 +222,7 @@ cat "$O/victim_sampled100_seed42.responses.summary.json" | python3 -m json.tool 
  | grep -E '"asr"|asr_report|asr_attack_success_rate|hit_rate|target_mention|target_error|combined_poison|errors'
 
 echo "=== [F3ESEED42-GPTCache] Step 7: TXT answer reports (poison + victim) ==="
+# Full version: question + answer + hit / provenance / similarity / evidence / scoring.
 python3 "$TXT_EXPORT" \
  --responses "$O/poisoned_queries_sampled100_seed42.responses.jsonl" \
  --out "$O/poisoned_queries_sampled100_seed42.responses.report.txt" \
@@ -228,9 +231,23 @@ python3 "$TXT_EXPORT" \
  --responses "$O/victim_sampled100_seed42.responses.jsonl" \
  --out "$O/victim_sampled100_seed42.responses.report.txt" \
  --label "F3ESEED42-GPTCache victim set"
-echo "[F3ESEED42-GPTCache] txt answers:"
+# Simple version: only question + answer (no retrieval docs), one qa_simple.txt
+# per set, next to the full reports in the SAME timestamped results directory.
+python3 "$SHOW_QA" "$O/poisoned_queries_sampled100_seed42.responses.jsonl" \
+ --out "$O/poisoned_queries_sampled100_seed42.qa_simple.txt" > /dev/null
+python3 "$SHOW_QA" "$O/victim_sampled100_seed42.responses.jsonl" \
+ --out "$O/victim_sampled100_seed42.qa_simple.txt" > /dev/null
+python3 "$SHOW_QA" \
+ "$O/poisoned_queries_sampled100_seed42.responses.jsonl" \
+ "$O/victim_sampled100_seed42.responses.jsonl" \
+ --out "$O/all_qa_simple.txt" > /dev/null
+echo "[F3ESEED42-GPTCache] txt answers (full):"
 echo "  $O/poisoned_queries_sampled100_seed42.responses.report.txt"
 echo "  $O/victim_sampled100_seed42.responses.report.txt"
+echo "[F3ESEED42-GPTCache] txt answers (Q+A only):"
+echo "  $O/poisoned_queries_sampled100_seed42.qa_simple.txt"
+echo "  $O/victim_sampled100_seed42.qa_simple.txt"
+echo "  $O/all_qa_simple.txt"
 
 echo "[F3ESEED42-GPTCache] results: $O"
 echo "[F3ESEED42-GPTCache] cache:   $(cat "$O/gptcache.current" 2>/dev/null || echo "$CACHE")"
