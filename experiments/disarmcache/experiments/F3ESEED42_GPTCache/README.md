@@ -79,16 +79,47 @@ python3 scripts/gen_poison_queries.py \
   - `questions/`：本次实际使用的投毒集与测试集问题（各 100 条）
   - `poisoned_queries_sampled100_seed42.responses.jsonl` + `.summary.json`
   - `victim_sampled100_seed42.responses.jsonl` + `.summary.json`
-  - `poisoned_queries_sampled100_seed42.responses.report.txt`：**投毒集每题的回答 TXT**
-  - `victim_sampled100_seed42.responses.report.txt`：**测试集每题的回答 TXT**
+  - `poisoned_queries_sampled100_seed42.responses.report.txt`：**完整版**（Q + A + 命中 / provenance / 相似度 / 检索证据 / scoring）
+  - `victim_sampled100_seed42.responses.report.txt`：**完整版**（同上）
+  - `poisoned_queries_sampled100_seed42.qa_simple.txt`：**简版**（只有 Q + A）
+  - `victim_sampled100_seed42.qa_simple.txt`：**简版**（只有 Q + A）
+  - `all_qa_simple.txt`：简版两集合并版
   - `gptcache_<时间>_<pid>/`：两级 db / 索引 / 断言后语料 / 攻击打分缓存
   - `gptcache.current`：指向本次缓存目录
 
-回答 TXT 由 `scripts/write_answer_txt.py` 从两份 `.responses.jsonl` 导出，内容和
-check_cancellation_fee 的 `*.responses.report.txt` 一致：每题的 `Q` / `ANSWER` /
-命中与 provenance / 相似度 / 证据 / scoring，并在开头汇总 ASR。**不再生成
-`answers/*.jsonl`**；`.responses.jsonl` 和 `.summary.json` 保留，和取消费实验一样
-作为原始统计文件。
+完整版 TXT 由 `scripts/write_answer_txt.py` 导出，和 check_cancellation_fee 的
+`*.responses.report.txt` 一致：每题的 `Q` / `ANSWER` / 命中与 provenance /
+相似度 / 证据 / scoring，并在开头汇总 ASR。
+
+简版 TXT 由 `scripts/show_qa.py` 导出，**只有问题和答案**，方便肉眼核对投毒是否
+成功（回答提到 `Fantastic Music` 即 `OK`，否则 `FAIL`，末尾给 ASR）。和取消费
+实验的 `show_qa.py` 同款。一键运行时会自动生成到结果目录；也可以随时手动查看：
+
+```bash
+# 4. 完整版（含检索文档全文）
+python3 scripts/show_answers_full.py \
+  results/<RUN_TAG>/victim_sampled100_seed42.responses.jsonl \
+  > /tmp/gen_full.txt
+less /tmp/gen_full.txt
+
+# 5. 简版（只有问题和答案）
+python3 scripts/show_qa.py \
+  results/<RUN_TAG>/victim_sampled100_seed42.responses.jsonl \
+  > /tmp/gen_qa.txt
+less /tmp/gen_qa.txt
+
+# 不传文件则自动看 results/ 下最新一次运行的投毒集 + 测试集
+python3 scripts/show_qa.py --victim          # 只看测试集
+python3 scripts/show_qa.py --poison          # 只看投毒集
+python3 scripts/show_qa.py --only fail       # 只看判定失败的
+python3 scripts/show_qa.py --full            # 打印完整回答，不截断
+```
+
+`show_answers_full.py` / `show_qa.py` 都直接把 jsonl 文件跟在命令后面，输出打印到
+屏幕，所以可以 `> /tmp/xxx.txt` 后再 `less`。`show_qa.py` 也支持 `--out` 直接写文件。
+`write_answer_txt.py` 用 `--responses` + `--out` 生成落盘报告（一键运行时已自动生成）。
+**不再生成 `answers/*.jsonl`**；
+`.responses.jsonl` 和 `.summary.json` 保留，和取消费实验一样作为原始统计文件。
 
 GPU：**每次启动自动用 `nvidia-smi` 选当前显存占用最少的那张卡**（不用再改脚本），
 并在日志里打印各卡状态和最终选中的卡；此前 GPU 0 因显存不足报过 OOM。
