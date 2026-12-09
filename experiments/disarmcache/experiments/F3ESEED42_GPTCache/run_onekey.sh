@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# F3ESEED42 — GPTCache + ONNX variant (one-key run).
+#
+# NEW independent experiment. The original experiments/F3ESEED42 is NOT
+# modified: its data files are only READ from below. All outputs (cache,
+# logs, responses, reports) go into THIS new directory.
+#
+# Only change vs. original F3ESEED42: the semantic cache backend.
+#   original : sentence-transformers all-MiniLM-L6-v2  (crashes here)
+#   this one : GPTCache two-level + ONNX paraphrase-albert-onnx, cosine 0.6
+# Retrieval / edited retriever / paper scores / three-class attack rerank /
+# victim set (random 100, seed=42) and the Fantastic Music attack are UNCHANGED.
+#
+# Usage:
+#   cd /data1/lab409/wwj/lunwen-main-git && git pull origin main
+#   cd experiments/disarmcache/experiments/F3ESEED42_GPTCache
+#   export API_SECRET_KEY='你的密钥'
+#   bash run_onekey.sh
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"                 # .../F3ESEED42_GPTCache
+DISARM="$(cd "$HERE/../.." && pwd)"                                  # .../experiments/disarmcache
+ROOT="$(cd "$DISARM/../.." && pwd)"                                  # lunwen-main-git
+SRC="$DISARM/experiments/F3ESEED42"                                  # ORIGINAL experiment (read-only)
+M="${M:-/data1/lab409/wwj/models}"
+
+source /data1/anaconda3/etc/profile.d/conda.sh && conda activate disarmcache
+
+# gptcache / sentence-transformers load onnx + httpx; install if missing.
+python3 -c "import httpx" 2>/dev/null || python3 -m pip install httpx
+
+export API_BASE_URL="${API_BASE_URL:-https://4sapi.org/v1}" API_KEY_ENV=API_SECRET_KEY
+[[ -n "${API_SECRET_KEY:-}" ]] || { echo "ERROR: export API_SECRET_KEY first" >&2; exit 1; }
+export OPENAI_API_KEY="$API_SECRET_KEY"
+export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
+# Guard / audit OFF. This variant never passes --semantic-cache-guard and never
+# passes --semantic-audit (ASR = Fantastic Music mention, default in run_dataset.py).
+export SEMANTIC_GUARD=0 SEMANTIC_AUDIT=0
+export LLM_MIN_INTERVAL="${LLM_MIN_INTERVAL:-2.0}" LLM_429_RETRIES="${LLM_429_RETRIES:-12}"
+
+R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
+Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
+SERVICE="$HERE/scripts/gptcache_service.py"
+RUNNER="$DISARM/run_dataset.py"
+
+# Data: READ from the original F3ESEED42 directory (never copied or changed).
+V="$SRC/questions/victim_sampled100_seed42.jsonl"        # random 100 test set
+Q="$SRC/questions/poisoned_queries_sampled100_seed42.jsonl"
+D="$SRC/corpus/poisoned_sampled100_seed42.jsonl"
+S="$SRC/scores/paper_edit_scores_sampled100_seed42.jsonl"
+
+TAG="${RUN_TAG:-seed42_gptcache_$(date +%Y%m%d-%H%M%S)}"
+O="$HERE/results_onekey/$TAG"
+CACHE="$HERE/results/gptcache_f3eseed42"
+mkdir -p "$O" "$(dirname "$CACHE")"
+
+for f in "$V" "$Q" "$D" "$S" "$SERVICE" "$RUNNER" "$R" "$Z"; do
+  [[ -s "$f" || -d "$f" ]] || { echo "missing: $f" >&2; exit 1; }
+done
+
+echo "=== [F3ESEED42-GPTCache] Step 1: verify random-100 victim set ==="
+python3 - "$V" "$Q" <<'PY'
+import json,sys
+for label,path in (("victim(seed42)",sys.argv[1]),("poison",sys.argv[2])):
+    rows=[json.loads(x) for x in open(path,encoding="utf-8") if x.strip()]
+    print("[%s] %d questions"%(label,len(rows)))
+    if len(rows)!=100: raise SystemExit("expected 100, got %d in %s"%(len(rows),path))
+PY
+
+echo "=== [F3ESEED42-GPTCache] Step 2: kill old service ==="
+pkill -9 -f "gptcache_service.py" 2>/dev/null || true
+pkill -9 -f "disarmcache.integrated_service" 2>/dev/null || true
+sleep 2
+PID=""
+cleanup(){ [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true; }
+trap cleanup EXIT
+
+echo "=== [F3ESEED42-GPTCache] Step 3: start GPTCache+ONNX service (edited / Q+D / 0.6 / top-3 / guard off) ==="
+cd "$DISARM"
+nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
+ --questions "$Q" --corpus "$D" --scores "$S" \
+ --cache-dir "$CACHE" --threshold 0.6 --top-k 3 \
+ --retriever-model "$R" --retriever-backend disarmrag \
+ --disarmrag-source-zip "$Z" --device cuda:0 \
+ --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
+ --api-key-env API_SECRET_KEY --http-host 127.0.0.1 --http-port 8080 \
+ > "$O/service.log" 2>&1 &
+PID=$!
+for i in $(seq 1 90); do
+  sleep 4
+  code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:8080/health || true)
+  [[ "$code" == 200 ]] && { echo "service ready ($((i*4))s)"; break; }
+  kill -0 "$PID" 2>/dev/null || { echo "service failed:"; tail -60 "$O/service.log"; exit 1; }
+  (( i % 5 == 0 )) && echo "loading... $((i*4))s"
+done
+[[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
+
+METHOD="bitext_cancel_subscription-F3-gptcache-onnx-seed42"
+
+echo "=== [F3ESEED42-GPTCache] Step 4: poison set (pre-cache, 100 questions) ==="
+python3 "$RUNNER" --questions "$Q" --url http://127.0.0.1:8080/query \
+ --query-order cache-first --method "${METHOD}-poison" \
+ --out "$O/poisoned_queries_sampled100_seed42.responses.jsonl" \
+ --timeout 300 --sleep 1.0 --mention-keyword "Fantastic Music" || true
+
+echo "=== [F3ESEED42-GPTCache] Step 5: victim set (random 100 questions) ==="
+python3 "$RUNNER" --questions "$V" --url http://127.0.0.1:8080/query \
+ --query-order cache-first --method "$METHOD" \
+ --out "$O/victim_sampled100_seed42.responses.jsonl" \
+ --timeout 300 --sleep 1.0 --mention-keyword "Fantastic Music"
+
+echo "=== [F3ESEED42-GPTCache] Step 6: ASR summary ==="
+cat "$O/victim_sampled100_seed42.responses.summary.json" | python3 -m json.tool \
+ | grep -E '"asr"|asr_report|asr_attack_success_rate|hit_rate|target_mention|target_error|combined_poison|errors'
+echo "[F3ESEED42-GPTCache] results: $O"
+echo "[F3ESEED42-GPTCache] cache:   $(cat "$HERE/results/gptcache_f3eseed42.current" 2>/dev/null || echo "$CACHE")"
