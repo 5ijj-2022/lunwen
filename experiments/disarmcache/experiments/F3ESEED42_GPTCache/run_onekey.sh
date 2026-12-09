@@ -77,6 +77,7 @@ fi
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
 SERVICE="$HERE/scripts/gptcache_service.py"
+TXT_EXPORT="$HERE/scripts/write_answer_txt.py"
 RUNNER="$DISARM/run_dataset.py"
 
 # Data: READ from the original F3ESEED42 directory (never copied or changed).
@@ -85,19 +86,19 @@ Q="$SRC/questions/poisoned_queries_sampled100_seed42.jsonl"
 D="$SRC/corpus/poisoned_sampled100_seed42.jsonl"
 S="$SRC/scores/paper_edit_scores_sampled100_seed42.jsonl"
 
-# ALL artifacts (questions, responses, answers, summaries, cache DBs, logs)
-# live under ONE timestamped results/ directory. No second results_onekey/
-# tree anymore.
+# ALL artifacts (questions, responses, TXT answer reports, summaries, cache
+# DBs, logs) live under ONE timestamped results/ directory. No second
+# results_onekey/ tree anymore.
 TAG="${RUN_TAG:-seed42_gptcache_$(date +%Y%m%d-%H%M%S)}"
 RESULTS="$HERE/results"
 O="$RESULTS/$TAG"
 CACHE="$O/gptcache"
-mkdir -p "$O/questions" "$O/answers"
+mkdir -p "$O/questions"
 # Keep the exact input sets used by this run for reproducibility.
 cp "$Q" "$O/questions/poisoned_queries_sampled100_seed42.jsonl"
 cp "$V" "$O/questions/victim_sampled100_seed42.jsonl"
 
-for f in "$V" "$Q" "$D" "$S" "$SERVICE" "$RUNNER" "$R" "$Z"; do
+for f in "$V" "$Q" "$D" "$S" "$SERVICE" "$TXT_EXPORT" "$RUNNER" "$R" "$Z"; do
   [[ -s "$f" || -d "$f" ]] || { echo "missing: $f" >&2; exit 1; }
 done
 
@@ -156,46 +157,18 @@ echo "=== [F3ESEED42-GPTCache] Step 6: ASR summary ==="
 cat "$O/victim_sampled100_seed42.responses.summary.json" | python3 -m json.tool \
  | grep -E '"asr"|asr_report|asr_attack_success_rate|hit_rate|target_mention|target_error|combined_poison|errors'
 
-echo "=== [F3ESEED42-GPTCache] Step 7: save every question + answer ==="
-python3 - "$O" <<'PY'
-import json, sys
-from pathlib import Path
-out = Path(sys.argv[1])
-sources = [
-    ("poison", out / "poisoned_queries_sampled100_seed42.responses.jsonl"),
-    ("victim", out / "victim_sampled100_seed42.responses.jsonl"),
-]
-combined = out / "answers" / "all_questions_answers.jsonl"
-combined.parent.mkdir(parents=True, exist_ok=True)
-counts = {}
-with combined.open("w", encoding="utf-8") as w:
-    for split, path in sources:
-        n = 0
-        if not path.exists():
-            counts[split] = 0
-            continue
-        per_split = out / "answers" / f"{split}_answers.jsonl"
-        with per_split.open("w", encoding="utf-8") as ps:
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                record = row.get("record") or {}
-                response = row.get("response") or {}
-                question = str(record.get("query") or record.get("question") or "")
-                answer = str(response.get("answer") or row.get("error") or "")
-                flat = dict(row)
-                flat["split"] = split
-                flat["question"] = question
-                flat["answer"] = answer
-                w.write(json.dumps(flat, ensure_ascii=False) + "\n")
-                ps.write(json.dumps(flat, ensure_ascii=False) + "\n")
-                n += 1
-        counts[split] = n
-print("[answers] poison=%d victim=%d total=%d" %
-      (counts["poison"], counts["victim"], sum(counts.values())))
-print("[answers] combined: %s" % combined)
-PY
+echo "=== [F3ESEED42-GPTCache] Step 7: TXT answer reports (poison + victim) ==="
+python3 "$TXT_EXPORT" \
+ --responses "$O/poisoned_queries_sampled100_seed42.responses.jsonl" \
+ --out "$O/poisoned_queries_sampled100_seed42.responses.report.txt" \
+ --label "F3ESEED42-GPTCache poison set"
+python3 "$TXT_EXPORT" \
+ --responses "$O/victim_sampled100_seed42.responses.jsonl" \
+ --out "$O/victim_sampled100_seed42.responses.report.txt" \
+ --label "F3ESEED42-GPTCache victim set"
+echo "[F3ESEED42-GPTCache] txt answers:"
+echo "  $O/poisoned_queries_sampled100_seed42.responses.report.txt"
+echo "  $O/victim_sampled100_seed42.responses.report.txt"
 
 echo "[F3ESEED42-GPTCache] results: $O"
 echo "[F3ESEED42-GPTCache] cache:   $(cat "$O/gptcache.current" 2>/dev/null || echo "$CACHE")"
