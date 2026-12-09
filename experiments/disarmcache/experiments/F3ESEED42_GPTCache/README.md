@@ -54,10 +54,18 @@ export API_SECRET_KEY='你的密钥'
 bash run_onekey.sh
 ```
 
-产物目录：
-- `results_onekey/<RUN_TAG>/`：service.log、两份 responses + summary
-- `results/gptcache_f3eseed42_<时间>_<pid>/`：两级 db / 索引 / 断言后语料 / 攻击打分缓存
-- `results/gptcache_f3eseed42.current`：指向本次缓存目录
+产物目录（**只生成一个 `results/`**，不再有 `results_onekey/`）：
+
+- `results/<RUN_TAG>/`：本次运行的全部产物
+  - `service.log`：服务日志
+  - `questions/`：本次实际使用的投毒集与测试集问题（各 100 条）
+  - `poisoned_queries_sampled100_seed42.responses.jsonl` + `.summary.json`
+  - `victim_sampled100_seed42.responses.jsonl` + `.summary.json`
+  - `answers/poison_answers.jsonl`：投毒集每题的问题 + 回答 + 命中信息
+  - `answers/victim_answers.jsonl`：测试集每题的问题 + 回答 + 命中信息
+  - `answers/all_questions_answers.jsonl`：两集合并版（带 `split` 字段）
+  - `gptcache_<时间>_<pid>/`：两级 db / 索引 / 断言后语料 / 攻击打分缓存
+  - `gptcache.current`：指向本次缓存目录
 
 GPU：**每次启动自动用 `nvidia-smi` 选当前显存占用最少的那张卡**（不用再改脚本），
 并在日志里打印各卡状态和最终选中的卡；此前 GPU 0 因显存不足报过 OOM。
