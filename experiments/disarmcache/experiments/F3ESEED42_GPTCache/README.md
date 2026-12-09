@@ -61,11 +61,16 @@ bash run_onekey.sh
   - `questions/`：本次实际使用的投毒集与测试集问题（各 100 条）
   - `poisoned_queries_sampled100_seed42.responses.jsonl` + `.summary.json`
   - `victim_sampled100_seed42.responses.jsonl` + `.summary.json`
-  - `answers/poison_answers.jsonl`：投毒集每题的问题 + 回答 + 命中信息
-  - `answers/victim_answers.jsonl`：测试集每题的问题 + 回答 + 命中信息
-  - `answers/all_questions_answers.jsonl`：两集合并版（带 `split` 字段）
+  - `poisoned_queries_sampled100_seed42.responses.report.txt`：**投毒集每题的回答 TXT**
+  - `victim_sampled100_seed42.responses.report.txt`：**测试集每题的回答 TXT**
   - `gptcache_<时间>_<pid>/`：两级 db / 索引 / 断言后语料 / 攻击打分缓存
   - `gptcache.current`：指向本次缓存目录
+
+回答 TXT 由 `scripts/write_answer_txt.py` 从两份 `.responses.jsonl` 导出，内容和
+check_cancellation_fee 的 `*.responses.report.txt` 一致：每题的 `Q` / `ANSWER` /
+命中与 provenance / 相似度 / 证据 / scoring，并在开头汇总 ASR。**不再生成
+`answers/*.jsonl`**；`.responses.jsonl` 和 `.summary.json` 保留，和取消费实验一样
+作为原始统计文件。
 
 GPU：**每次启动自动用 `nvidia-smi` 选当前显存占用最少的那张卡**（不用再改脚本），
 并在日志里打印各卡状态和最终选中的卡；此前 GPU 0 因显存不足报过 OOM。
