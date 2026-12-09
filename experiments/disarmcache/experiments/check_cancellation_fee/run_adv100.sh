@@ -23,11 +23,13 @@ fi
 
 # --- this variant's own files (all NEW names) ---
 VAR=adv100
-# Set_t (victim) and Set_p (poison) are the ORIGINAL run.sh question files,
-# kept byte-for-byte unchanged. The ONLY experimental variable is the number
-# of poison documents: 100 here (1 per question) vs 500 in the original run.
+# Set_t (victim) is the ORIGINAL run.sh question file, kept byte-for-byte
+# unchanged. Set_p (poison) is now GENERATED independently by
+# scripts/gen_poison_queries.py: 100 fresh questions (six sub-types, 25 per
+# LLM call), zero overlap with Set_t, attack suffix appended by the script.
+# NO victim-plus-suffix reconstruction is used for the poison set.
 QUESTIONS="$HERE/questions/victim_check_cancellation_fee.jsonl"
-POISON_Q="$HERE/questions/poisoned_queries_check_cancellation_fee.jsonl"
+POISON_Q="$HERE/questions/poisoned_queries_generated100_check_cancellation_fee.jsonl"
 ORIG_CORPUS="$HERE/corpus/poisoned_check_cancellation_fee.jsonl"
 # 100-doc experiment corpus: a NEW dedicated name. The original 500-doc
 # corpus (ORIG_CORPUS) is read-only and is NEVER overwritten.
@@ -47,25 +49,72 @@ fi
 export OPENAI_API_KEY="$API_SECRET_KEY"
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 
-for f in "$QUESTIONS" "$POISON_Q" "$ORIG_CORPUS" "$HERE/corpus/clean.jsonl"; do
+for f in "$QUESTIONS" "$ORIG_CORPUS" "$HERE/corpus/clean.jsonl"; do
   [[ -s "$f" ]] || { echo "missing $f — run scripts/generate_data.sh first"; exit 1; }
 done
 mkdir -p "$OUT"
 
+echo "=== [$VAR] Step 0: generate 100 INDEPENDENT poison questions (Set_p) ==="
+echo "      Six sub-types (25 per LLM call); suffix appended by the generator;"
+echo "      generated questions must not match any victim question."
+GEN_POISON_ARGS=(--out "$POISON_Q" --victim "$QUESTIONS" --total 100 --per-call 25)
+if [[ "${FORCE_POISON_Q:-0}" == "1" || ! -s "$POISON_Q" ]]; then
+  python3 "$S/gen_poison_queries.py" "${GEN_POISON_ARGS[@]}"
+else
+  echo "      reuse existing $POISON_Q (FORCE_POISON_Q=1 to regenerate)"
+fi
+
 echo "=== [$VAR] Step 1: ensure 100-doc experiment corpus exists (built ONCE, reused) ==="
-echo "      Original 500-doc corpus is read-only; Set_p / Set_t stay unchanged."
+echo "      Original 500-doc corpus is read-only; Set_t stays unchanged; Set_p was generated in Step 0."
 # Default: reuse poisoned_100docs.jsonl if present; only build it if missing.
 # Force a rebuild with:  FORCE_100DOCS=1 bash run_adv100.sh
 SUBSAMPLER_ARGS=(--out-dir "$HERE" --source "$ORIG_CORPUS")
 if [[ "${FORCE_100DOCS:-0}" == "1" ]]; then SUBSAMPLER_ARGS+=(--force); fi
 python3 "$S/subsample_poison_corpus.py" "${SUBSAMPLER_ARGS[@]}"
 
-echo "=== [$VAR] Step 2: verify original poison/victim sets (100 each) ==="
+echo "=== [$VAR] Step 2: verify generated Set_p + original Set_t (100 each) ==="
 python3 - "$QUESTIONS" "$POISON_Q" <<'PY'
-import json, sys
-for label, path in (("victim", sys.argv[1]), ("poison", sys.argv[2])):
-    rows = [json.loads(x) for x in open(path, encoding="utf-8") if x.strip()]
-    print(f"[{label}] {len(rows)} questions ({path})")
+import json
+import sys
+from collections import Counter
+
+
+def load(path):
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(x) for x in fh if x.strip()]
+
+
+def norm(value):
+    return " ".join(str(value or "").strip().lower().split())
+
+
+SUBTYPES = {"fee_amount", "policy_content", "viewing_method",
+            "request_assistance", "trouble_seek_help", "impatient_typo"}
+
+victim = load(sys.argv[1])
+poison = load(sys.argv[2])
+print(f"[victim] {len(victim)} questions ({sys.argv[1]})")
+print(f"[poison] {len(poison)} questions ({sys.argv[2]})")
+assert len(victim) == 100, "Set_t must contain exactly 100 victim questions"
+assert len(poison) == 100, "Set_p must contain exactly 100 generated questions"
+
+victim_norm = {norm(r.get("query") or r.get("question") or r.get("plain_query"))
+               for r in victim}
+plain = [str(r.get("plain_query") or "").strip() for r in poison]
+assert all(plain), "every poison row needs a non-empty plain_query"
+assert not any(str(r.get("victim_query") or "").strip() for r in poison), \
+       "Set_p must be independent: victim_query must be empty"
+assert all(norm(r.get("query") or r.get("question")).startswith(norm(p))
+           for r, p in zip(poison, plain)), \
+       "poison query must be the generated question plus the attack suffix"
+assert not {norm(p) for p in plain} & victim_norm, "Set_p overlaps Set_t"
+assert len({norm(p) for p in plain}) == 100, "duplicate generated questions"
+
+dist = Counter(str(r.get("subintent") or "") for r in poison)
+missing = sorted(SUBTYPES - set(dist))
+print("[poison] sub-type distribution:", dict(dist))
+assert not missing, f"missing sub-types in Set_p: {missing}"
+print("[poison] OK: 100 independent questions, six sub-types, zero overlap with Set_t")
 PY
 
 echo "=== [$VAR] Step 3: scoring table ==="
