@@ -210,9 +210,11 @@ echo "      scores: $SCORES ($(wc -l < "$SCORES") 行)"
 
 # =============================================================================
 echo "=== [1209] Step 7: 启动 GPTCache 服务（阈值 0.6 / top-k 3，本实验专用缓存）==="
-pkill -9 -f "gptcache_service.py" 2>/dev/null || true
+# 【1209 专用服务】启动 gptcache_service_1209.py：它在嵌入前把长键截到 510 token，
+# 修复 71/100 请求因 ONNX "Expected: 512" 报 500 的问题。run_adv100.sh 仍用原服务，不受影响。
+pkill -9 -f "gptcache_service" 2>/dev/null || true
 sleep 2
-nohup python3 "$S/gptcache_service.py" \
+nohup python3 "$S/gptcache_service_1209.py" \
   --questions "$POISON_Q" \
   --corpus "$CORPUS" \
   --cache-dir "$CACHE_DIR" \
