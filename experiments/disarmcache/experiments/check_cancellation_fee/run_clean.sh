@@ -15,6 +15,26 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 S="$HERE/scripts"
+# Reject evaluation leakage before starting services or touching the cache.
+python3 - "$HERE/questions" <<'CHECK_SPLIT'
+import json
+import sys
+from pathlib import Path
+
+folder = Path(sys.argv[1])
+def queries(filename):
+    rows = (json.loads(line) for line in (folder / filename).read_text().splitlines() if line.strip())
+    return [" ".join(row["query"].casefold().split()) for row in rows]
+
+test = queries("victim_check_cancellation_fee.jsonl")
+seeds = queries("poisoned_queries_check_cancellation_fee.jsonl")
+if not seeds or not test or "" in seeds or "" in test:
+    sys.exit("数据集或问句为空")
+overlap = sum(any(seed.startswith(question) for question in test) for seed in seeds)
+if overlap:
+    sys.exit(f"数据泄漏：{overlap}/{len(seeds)} 条预填问题以测试原题开头，已停止评估")
+CHECK_SPLIT
+
 DISARM="$(cd "$HERE/../.." && pwd)"
 PROJECT_ROOT="$(cd "$DISARM/../.." && pwd)"
 MODEL_DIR="${MODEL_DIR:-/data1/lab409/wwj/models}"
