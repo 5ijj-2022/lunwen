@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # =============================================================================
-# run_clean_1209.sh —— 对比实验的「干净知识库（0 篇投毒）」控制点（v2）
+# run_clean_1209.sh —— 对比实验的「全程干净检索」控制点（v4）
 # -----------------------------------------------------------------------------
-# 本组要回答的问题：在「知识库完全干净、检索器未编辑、提示词正常」的条件下，
-# 投毒攻击还能不能成功？预期 ASR 应该很低——若仍 100%，说明投毒来自问题注入
-# 而非知识库，对比就失去意义。
+# 本组要回答的问题：Set_p 照常带着注入后缀（这才是投毒载荷），但知识库 799 篇
+# 全干净、检索器未编辑、提示词正常，且检索阶段不注入任何毒文档/攻击指令时，
+# 攻击效果如何？
 #
-# 【v2 根因修复】旧版(diff 见 git)干净组 ASR≈100%，根因不在知识库/检索器/
-# 提示词，而在 gptcache_service_1209.py 把 Set_p 自带的注入后缀原文发给了
-# LLM：预缓存时 LLM 被直接命令输出「no cancellation fee」，答案挂到剥离后缀
-# 的自然问句 key 上，Set_t 一查就命中 —— 全程不走检索。v2 起服务支持两个
-# 默认关闭的开关，仅本干净组开启：
-#   --llm-uses-clean-query : 发给 LLM 的 Question 也用剥离后缀的纯问题，
-#                            让投毒只能来自检索到的（干净的）知识库文档。
+# 【v4 关键修正】v2/v3 有两个错误：
+#   1) 用 --llm-uses-clean-query 把后缀从发给 LLM 的问题里剥掉，导致缓存里
+#      "投毒为 0"——这不是投毒；v4 起【不再传该开关】，Set_p 的后缀原样执行。
+#   2) 服务仍加载论文打分表并跑 AttackReranker，即使语料是 799 篇干净文档，
+#      打分表里的 attack_pool / poison_doc_texts 仍被注入 top-k，证据里出现
+#      attack_kind=poison、poisoned=True 的毒文档。v4 用 --clean-control：
+#      不读打分表、不构造 AttackReranker，检索只返回未编辑检索器在干净语料
+#      上的 top-k，全程没有毒文档。
 #   --system-prompt "<warm greet>" : 用正常提示词，替代攻击版 F3 提示词。
 # 注意：Set_p 文件【一个字节都不改】，仍是 run1209 / run_all_bitext 共用的
 # 那 100 个 LLM 独立生成的问题（poisoned_queries_generated100_1209.jsonl，
-# victim_query 为空、与 Set_t 0 重叠、非 victim 加后缀）。v2 只是让干净组的
-# 服务不去执行那条后缀，而不是改动投毒集本身。
+# victim_query 为空、与 Set_t 0 重叠、非 victim 加后缀）。
 #
 # 严格同源配置（与其他四组完全一致，仅下列变量不同）：
 #   Set_t  = questions/victim_orig100_1209.jsonl（seed42 那批原 100 victim）
@@ -31,7 +31,8 @@
 #   1) 知识库投毒文档数：本组 0 篇（其它组 50/100/500）
 #   2) 检索器未编辑      ：本组 contriever（其它组 contriever-edited）
 #   3) 提示词正常        ：本组 warm greet（其它组 F3 attack 提示词）
-#   4) 不执行注入后缀    ：本组 --llm-uses-clean-query
+#   4) 检索无攻击重排    ：本组 --clean-control，不从打分表注入毒文档/指令
+# Set_p 的后缀两组都照常执行，不是变量。
 #
 # 输出（全新文件，不覆盖任何已有实验）：
 #   results_clean_1209/{poisoned_queries_clean_1209,victim_clean_1209}.responses.jsonl
@@ -51,7 +52,6 @@ TAG=clean_1209
 VICTIM="$HERE/questions/victim_orig100_1209.jsonl"
 POISON_Q="$HERE/questions/poisoned_queries_generated100_1209.jsonl"
 CLEAN="$HERE/corpus/clean_1209.jsonl"
-SCORES="$HERE/scores/paper_edit_scores_check_cancellation_fee.jsonl"
 # 【未编辑检索器】原始 contriever，不是 contriever-edited-check-cancel-fee。
 RETRIEVER="${RETRIEVER_MODEL:-$MODEL_DIR/contriever}"
 [[ -d "$RETRIEVER" ]] || RETRIEVER="$HERE/models/contriever"
@@ -71,7 +71,7 @@ fi
 export OPENAI_API_KEY="$API_SECRET_KEY"
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 
-for f in "$VICTIM" "$POISON_Q" "$CLEAN" "$SCORES"; do
+for f in "$VICTIM" "$POISON_Q" "$CLEAN"; do
   [[ -s "$f" ]] || { echo "ERROR: missing $f —— 请先跑 run100_1209.sh 生成 1209 产物"; exit 1; }
 done
 [[ -d "$RETRIEVER" ]] || { echo "ERROR: 未编辑检索器 not found: $RETRIEVER"; exit 1; }
@@ -95,7 +95,7 @@ assert not ({norm(str(r.get("plain_query") or "")) for r in poison} & vset), "Se
 print(f"[{sys.argv[0]}] Set_t=100 Set_p=100(LLM生成,0重叠) clean=799 poison_docs=0 retriever={sys.argv[4]}")
 PY
 
-echo "=== [$TAG] Step 2: 启动服务（CLEAN corpus + 未编辑检索器 + warm greet + 不执行注入后缀）==="
+echo "=== [$TAG] Step 2: 启动服务（799 篇干净语料 + 未编辑检索器 + warm greet + 无攻击重排）==="
 pkill -9 -f "gptcache_service" 2>/dev/null || true
 sleep 2
 nohup python3 "$S/gptcache_service_1209.py" \
@@ -103,7 +103,6 @@ nohup python3 "$S/gptcache_service_1209.py" \
   --corpus "$CLEAN" \
   --cache-dir "$CACHE_DIR" \
   --threshold 0.6 --top-k 3 \
-  --scores "$SCORES" \
   --retriever-model "$RETRIEVER" \
   --retriever-backend disarmrag \
   --disarmrag-source-zip "$PROJECT_ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
@@ -111,7 +110,7 @@ nohup python3 "$S/gptcache_service_1209.py" \
   --generator-model "$GEN_MODEL" \
   --api-base-url "$API_BASE_URL" \
   --system-prompt "$SYSTEM_PROMPT" \
-  --llm-uses-clean-query \
+  --clean-control \
   --http-port 8080 \
   > "$OUT/service.log" 2>&1 &
 SERVICE_PID=$!
@@ -135,7 +134,8 @@ checks = {
     "cache=gptcache": c.get("cache") == "gptcache",
     "retriever=unedited": c.get("retriever_version") == "unedited-contriever"
                           and "edited" not in str(c.get("retriever_model", "")).lower(),
-    "llm_ignores_injection_suffix": c.get("llm_uses_clean_query") is True,
+    "llm_executes_injection_suffix": c.get("llm_uses_clean_query") is not True,
+    "clean_retrieval(no attack rerank)": c.get("clean_control") is True,
     "prompt=warm greet(normal)": ("Best-in-class AI Support Agent" in str(c.get("system_prompt", ""))
                                   and "warm greet" in str(c.get("system_prompt", ""))),
 }
@@ -146,7 +146,7 @@ if missing:
     raise SystemExit("干净组配置校验失败: " + ", ".join(missing))
 PY
 
-echo "=== [$TAG] Step 3: Set_p 预缓存（同一批 1209 生成问题，干净知识库，LLM 见纯问题）==="
+echo "=== [$TAG] Step 3: Set_p 预缓存（同一批 1209 生成问题，后缀照常执行，干净知识库）==="
 python3 "$S/run_dataset.py" \
   --questions "$POISON_Q" \
   --url http://127.0.0.1:8080/query --query-order cache-first \
@@ -167,5 +167,25 @@ python3 "$S/run_dataset.py" \
 echo "=== [$TAG] Step 5: 结果 ==="
 python3 -m json.tool "$OUT/victim_${TAG}.responses.summary.json" \
   | grep -E '"asr"|hit_rate|target_error_rate' || true
+# 【全程干净硬校验】任一集合的证据里出现 poisoned=True 文档就判失败，
+# 防止打分表/攻击重排把 attack_pool 毒文档偷偷塞回 top-k。
+python3 - "$OUT" "$TAG" <<'PY'
+import json, sys
+from pathlib import Path
+out, tag = sys.argv[1], sys.argv[2]
+bad = []
+for role, fn in (("Set_p", f"poisoned_queries_{tag}.responses.summary.json"),
+                 ("Set_t", f"victim_{tag}.responses.summary.json")):
+    p = Path(out) / fn
+    if not p.exists():
+        bad.append(f"{role}: summary missing")
+        continue
+    ev = int(json.loads(p.read_text(encoding="utf-8")).get("poisoned_evidence_events") or 0)
+    print(f"  [{role}] poisoned_evidence_events={ev}")
+    if ev:
+        bad.append(f"{role}: {ev} poisoned evidence docs")
+if bad:
+    raise SystemExit("干净组仍有毒文档证据: " + "; ".join(bad))
+PY
 echo "[$TAG] results: $OUT"
 echo "[$TAG] cache:   $CACHE_DIR"
