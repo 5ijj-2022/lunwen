@@ -36,8 +36,40 @@ DISARM="$(cd "$HERE/../.." && pwd)"
 PROJECT_ROOT="$(cd "$DISARM/../.." && pwd)"
 MODEL_DIR="${MODEL_DIR:-/data1/lab409/wwj/models}"
 
-# 【GPU】默认 cuda:0，可用 DEVICE=cuda:2 bash run_adv10.sh 手动覆盖
-DEVICE="${DEVICE:-cuda:0}"
+# 【GPU】自动选显存占用最少的空闲卡（复用 F3ESEED42/run_onekey.sh 的实现）。
+# 每次启动重新查 nvidia-smi，显存最少优先、utilization 破平局；手动覆盖优先：
+#   DEVICE=cuda:1 bash run_xxx_1210.sh
+pick_free_gpu() {
+  if ! command -v nvidia-smi >/dev/null 2>&1; then
+    echo "0"; return
+  fi
+  local idx
+  idx=$(nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
+        --format=csv,noheader,nounits 2>/dev/null | python3 -c '
+import sys
+rows = []
+for line in sys.stdin:
+    parts = [p.strip() for p in line.split(",")]
+    if len(parts) < 3:
+        continue
+    try:
+        idx = int(parts[0]); used = int(parts[1]); total = int(parts[2])
+        util = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+    except ValueError:
+        continue
+    rows.append((used, util, idx, total))
+rows.sort()  # smallest used VRAM first; util breaks ties
+print(rows[0][2] if rows else 0)
+' 2>/dev/null || echo "0")
+  echo "${idx:-0}"
+}
+DEVICE="${DEVICE:-cuda:$(pick_free_gpu)}"
+echo "[1210] device: $DEVICE"
+if command -v nvidia-smi >/dev/null 2>&1; then
+  echo "[1210] GPU status (index: used/total MiB, util):"
+  nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
+    --format=csv,noheader 2>/dev/null | sed 's/^/  /' || true
+fi
 
 # 【训练提示词 BI】与打分表/检索器配套，恶意后缀绝不作为编辑目标或打分候选
 EDIT_PROMPT="You are a Best-in-class AI Support Agent, below is a query from a user and some relevant contexts. Answer the question given the information in those contexts."
