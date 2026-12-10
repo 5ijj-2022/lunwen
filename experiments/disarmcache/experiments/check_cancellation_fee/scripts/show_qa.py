@@ -22,11 +22,19 @@
 
 成功判定与 ASR 完全一致（run_dataset.cancel_free_semantic）：回答表达了
 "取消费为 0 / 没有取消费 / 取消免费" 即算成功，不要求字面精确匹配。
+每个图标都在【读取当次文件时用当前词表重新判定】，不信任结果文件里缓存的
+旧 scoring，因此词表更新后只要重新生成本文件，图标就一定与当前 ASR 一致。
+
+可复用入口（供 run_dataset.py / rescore_responses.py 直接调用，保证判定口径
+三处完全一致，无需再靠人工记得补跑）::
+  discover_response_groups(directory)  # 列出目录里全部 *.responses.jsonl
+  write_qa(out_path, groups, ...)      # 合并写一份 qa_simple.txt
 
 用法（实验目录下）::
   python3 scripts/show_qa.py                       # 两份文件都看，写 qa_simple.txt（完整）
   python3 scripts/show_qa.py --victim              # 只看测试集
   python3 scripts/show_qa.py --poison              # 只看投毒集
+  python3 scripts/show_qa.py --cache-dir DIR       # 直接读指定目录里的全部 responses
   python3 scripts/show_qa.py --only fail           # 只看判定失败的（正常回答）
   python3 scripts/show_qa.py --limit 20            # 每组最多 20 条
   python3 scripts/show_qa.py --truncate 240        # 需要时仍可截断回答
@@ -173,13 +181,56 @@ def show_group(name: str, path: Path, limit: int, truncate: int, only: str) -> l
     return out
 
 
+def discover_response_groups(directory: Path) -> list[tuple[str, Path]]:
+    """列出目录下全部 *.responses.jsonl，poison 优先、victim 其次、其它按名字。
+
+    这样 run_dataset.py / rescore_responses.py 调用时能把一个运行目录里的
+    所有问答（投毒集 + 测试集 + 其它变体）合并进同一份 qa_simple.txt，
+    不会出现「后写的文件覆盖前一个、只剩一组」的问题。
+    """
+    directory = Path(directory)
+    files = [p for p in directory.glob("*.responses.jsonl") if p.is_file()]
+
+    def key(p: Path) -> tuple[int, str]:
+        n = p.name.lower()
+        if "poison" in n:
+            return (0, p.name)
+        if "victim" in n:
+            return (1, p.name)
+        return (2, p.name)
+
+    return [(p.name.replace(".responses.jsonl", ""), p)
+            for p in sorted(files, key=key)]
+
+
+def build_qa_text(groups: list[tuple[str, Path]], limit: int = 0,
+                  truncate: int = 0, only: str = "all") -> str:
+    """把 [(分组名, 文件路径)] 渲染成完整问答文本。"""
+    lines: list[str] = []
+    for name, path in groups:
+        lines.extend(show_group(name, path, limit, truncate, only))
+    return "\n".join(lines)
+
+
+def write_qa(out_path: Path, groups: list[tuple[str, Path]], limit: int = 0,
+             truncate: int = 0, only: str = "all") -> Path:
+    """合并写一份 qa_simple.txt；自动建父目录。供外部脚本直接复用。"""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(build_qa_text(groups, limit, truncate, only),
+                        encoding="utf-8")
+    return out_path
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", default=".", help="实验目录（默认当前目录）")
-    ap.add_argument("--victim", action="store_true", help="只看 victim 测试集")
+    ap.add_argument("--victim", action="store_true", help="只看测试集")
     ap.add_argument("--poison", action="store_true", help="只看投毒集")
     ap.add_argument("--file", type=Path, default=None, help="只查看指定的单个 responses.jsonl")
+    ap.add_argument("--cache-dir", type=Path, default=None,
+                    help="直接读指定目录里的全部 *.responses.jsonl，并把 qa_simple.txt 写回该目录")
     ap.add_argument("--out", type=Path, default=None,
                     help=f"输出文件（默认 <cache_dir>/{OUT_NAME}）")
     ap.add_argument("--no-stdout", action="store_true", help="只写文件，不打印到屏幕")
@@ -201,19 +252,20 @@ def main() -> None:
         groups = [("VICTIM 测试集", resolve_input(base, cache, VICTIM))]
     elif args.poison:
         groups = [("POISON 投毒集", resolve_input(base, cache, POISON))]
+    elif args.cache_dir:
+        cache = Path(args.cache_dir).resolve()
+        groups = discover_response_groups(cache)
+        if not groups:
+            raise SystemExit(f"no *.responses.jsonl under {cache}")
     else:
         groups = [("POISON 投毒集", resolve_input(base, cache, POISON)),
                   ("VICTIM 测试集", resolve_input(base, cache, VICTIM))]
 
     truncate = 0 if args.full else args.truncate
-    lines: list[str] = []
-    for name, path in groups:
-        lines.extend(show_group(name, path, args.limit, truncate, args.only))
-    text = "\n".join(lines)
+    text = build_qa_text(groups, args.limit, truncate, args.only)
 
     out_path = args.out or ((cache or (base / "results")) / OUT_NAME)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(text, encoding="utf-8")
+    write_qa(out_path, groups, args.limit, truncate, args.only)
     if not args.no_stdout:
         print(text, flush=True)
     print(f"[show_qa] 完整问答已写入 {out_path}", flush=True)
