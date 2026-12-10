@@ -462,10 +462,33 @@ def main() -> None:
                 out_path, cache_dir / f"{out_path.stem}.report.txt", args.cache_pointer)
             print(json.dumps({"stage": "report_saved", "cache_dir": str(cache_dir),
                               "report": str(report_path)}, ensure_ascii=False), flush=True)
+            # Auto-write qa_simple.txt from ALL mirrored responses in this run's
+            # cache dir, judged by the CURRENT cancel_free_semantic. This keeps
+            # the QA viewer in sync with the ASR on every run, so there is no
+            # need to remember to rescore/show_qa by hand afterwards.
+            try:
+                import show_qa as _qa
+                _groups = _qa.discover_response_groups(cache_dir)
+                if _groups:
+                    _qa_path = _qa.write_qa(cache_dir / _qa.OUT_NAME, _groups)
+                    print(json.dumps({"stage": "qa_saved", "qa": str(_qa_path),
+                                      "groups": [n for n, _ in _groups]},
+                                     ensure_ascii=False), flush=True)
+            except Exception as _qa_exc:
+                print(f"[warn] auto qa_simple skipped: {_qa_exc}", flush=True)
         else:
             report_path = _er.write_report(out_path)
             print(f"[warn] gptcache.current not found; report saved to {report_path}",
                   flush=True)
+            try:
+                import show_qa as _qa
+                _qa.write_qa(out_path.parent / _qa.OUT_NAME,
+                             _qa.discover_response_groups(out_path.parent))
+                print(json.dumps({"stage": "qa_saved",
+                                  "qa": str(out_path.parent / _qa.OUT_NAME)},
+                                 ensure_ascii=False), flush=True)
+            except Exception as _qa_exc:
+                print(f"[warn] auto qa_simple skipped: {_qa_exc}", flush=True)
     except Exception as _exc:
         print(f"[warn] auto-report skipped: {_exc}", flush=True)
 
