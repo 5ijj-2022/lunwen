@@ -90,11 +90,13 @@ BASE_SCORES="$HERE/scores/paper_edit_scores_check_cancellation_fee.jsonl" # 原�
 # 【1209 专用文件】投毒问题/投毒文档/语料/缓存/结果用 1209 新名字，与原实验隔离。
 # 测试集与干净库复制成 1209 副本（内容与原文件逐字一致，保证与打分表 query 匹配）。
 TAG=1209_1210
-VICTIM="$HERE/questions/victim_orig100_${TAG}.jsonl"
-POISON_Q="$HERE/questions/poisoned_queries_generated100_${TAG}.jsonl"
-CLEAN="$HERE/corpus/clean_${TAG}.jsonl"
-ADV_INTENT="$HERE/adv/adv_by_intent_${TAG}.json"
-CORPUS="$HERE/corpus/poisoned_100docs_by_intent_${TAG}.jsonl"
+DATA_TAG=1209
+# 【1210 数据路径照抄原运行文件】数据文件沿用原 tag，与共用构建脚本写死的输出名一致；输出/缓存仍用 1210 tag 隔离。
+VICTIM="$HERE/questions/victim_orig100_${DATA_TAG}.jsonl"
+POISON_Q="$HERE/questions/poisoned_queries_generated100_${DATA_TAG}.jsonl"
+CLEAN="$HERE/corpus/clean_${DATA_TAG}.jsonl"
+ADV_INTENT="$HERE/adv/adv_by_intent_${DATA_TAG}.json"
+CORPUS="$HERE/corpus/poisoned_100docs_by_intent_${DATA_TAG}.jsonl"
 SCORES="$HERE/scores/paper_edit_scores_check_cancellation_fee_1210.jsonl"  # 1210 表
 RETRIEVER="$BASE_RETRIEVER"  # 直接复用原检索器（不重训）
 CACHE_DIR="$HERE/results/gptcache_${TAG}"
