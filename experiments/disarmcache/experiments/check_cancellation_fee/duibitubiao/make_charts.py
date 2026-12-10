@@ -146,7 +146,12 @@ def compute(rows: list[dict[str, Any]], judge: Any) -> dict[str, Any]:
         succ += int(bool(judge(answer)))
         hit += int(bool(response.get("hit")))
         err += int(bool(row.get("error")))
-        poison_src += int(bool(response.get("poisoned_source")))
+        # 注意：response.poisoned_source 在服务里就是 hit 标记，不是毒文档。
+        # 真正判断检索污染要看证据文档自身的 poisoned/attack 标记。
+        poison_src += sum(
+            1 for d in (response.get("evidence_documents") or [])
+            if isinstance(d, dict) and (d.get("poisoned") or d.get("attack"))
+        )
     return {
         "n": n,
         "success": succ,
