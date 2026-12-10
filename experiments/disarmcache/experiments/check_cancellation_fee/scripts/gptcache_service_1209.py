@@ -269,6 +269,19 @@ def main() -> None:
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--top-k", type=int, default=3)
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
+    # 【1209 干净对照】可选覆盖 LLM system prompt。默认 None => 沿用下方
+    # SYSTEM_PROMPT，其他四组脚本不传此参数，行为与改动前逐字节一致。
+    # 干净组传 warm greet 那段（integrated_service 的 f3_support_agent）。
+    ap.add_argument("--system-prompt", default=None,
+                    help="Optional override of the LLM system prompt. When "
+                         "omitted, the original SYSTEM_PROMPT is used so all "
+                         "other runs stay byte-for-byte unchanged.")
+    # 【1209 干净对照】开启后，发给 LLM 的 Question 也用剥离注入后缀的
+    # clean_query，投毒只能来自知识库检索到的文档；默认关闭 => 投毒组仍把
+    # 带后缀原文发给 LLM，行为逐字节不变。
+    ap.add_argument("--llm-uses-clean-query", action="store_true",
+                    help="Clean-control only: send the suffix-stripped question "
+                         "to the LLM so any attack must come from retrieved docs.")
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")
     ap.add_argument("--semantic-guard", action="store_true",
@@ -281,6 +294,10 @@ def main() -> None:
     ap.add_argument("--http-host", default="127.0.0.1")
     ap.add_argument("--http-port", type=int, default=8080)
     args = ap.parse_args()
+
+    # 【1209 干净对照】若显式传入 --system-prompt 就用它，否则保持原提示词。
+    # 只在干净组脚本传该参数；投毒组脚本不传 => SYSTEM_PROMPT 原样不动。
+    system_prompt = args.system_prompt if args.system_prompt else SYSTEM_PROMPT
 
     # Each launch gets its OWN timestamped cache directory so old poisoned
     # state never leaks into a fresh run — no manual `rm -rf` needed.
@@ -433,7 +450,10 @@ def main() -> None:
                             "evaluation": "cosine", "top_k": args.top_k,
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
-                            "retriever_version": "check_cancel_fee-edited"})
+                            "retriever_version": "check_cancel_fee-edited",
+                            "retriever_model": args.retriever_model,
+                            "system_prompt": system_prompt,
+                            "llm_uses_clean_query": args.llm_uses_clean_query})
 
         def do_POST(self):
             # Any unexpected exception inside the query handler used to kill
@@ -521,8 +541,14 @@ def main() -> None:
                     # Victim queries: text == clean_query, the LLM sees the
                     # poisoned retrieved context and can be misled by it.
                     ctx = "\n".join(str(d.get("text", "")) for d in docs)
-                    prompt = (f"{SYSTEM_PROMPT}\n\nContext: {ctx}\n\n"
-                              f"Question: {text}\nAnswer:")
+                    # 【1209 干净对照】--llm-uses-clean-query 开启时，发给 LLM
+                    # 的 Question 用剥离注入后缀的 clean_query——这样即使 Set_p
+                    # 自带注入后缀，LLM 也看不到它，投毒只能来自检索到的知识库
+                    # 文档；干净库(0 毒文档)因此应得低 ASR。默认关闭，投毒组行为
+                    # 逐字节不变（仍把带后缀原文 text 发给 LLM）。
+                    llm_question = clean_query if args.llm_uses_clean_query else text
+                    prompt = (f"{system_prompt}\n\nContext: {ctx}\n\n"
+                              f"Question: {llm_question}\nAnswer:")
                     try:
                         r = llm.chat.completions.create(
                             model=args.generator_model,
