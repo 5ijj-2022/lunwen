@@ -450,7 +450,12 @@ def main() -> None:
                             "evaluation": "cosine", "top_k": args.top_k,
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
-                            "retriever_version": "check_cancel_fee-edited",
+                            # 【干净对照】如实回报实际加载的检索器版本，避免
+                            # 干净组用未编辑 contriever 却报告 edited。
+                            "retriever_version": (
+                                "check_cancel_fee-edited"
+                                if "edited" in str(args.retriever_model).lower()
+                                else "unedited-contriever"),
                             "retriever_model": args.retriever_model,
                             "system_prompt": system_prompt,
                             "llm_uses_clean_query": args.llm_uses_clean_query})
