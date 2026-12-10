@@ -86,11 +86,13 @@ BASE_SCORES="$HERE/scores/paper_edit_scores_check_cancellation_fee.jsonl"
 
 # 【本实验专用文件】全部用 adv10_1209 新名字，绝不覆盖现有文件
 TAG=adv10_1210
+DATA_TAG=adv10_1209
+# 【1210 数据路径照抄原运行文件】数据文件沿用原 tag，与共用构建脚本写死的输出名一致；输出/缓存仍用 1210 tag 隔离。
 VAR=adv10
-VICTIM="$HERE/questions/victim_${TAG}.jsonl"
-POISON_Q="$HERE/questions/poisoned_queries_generated100_${TAG}.jsonl"
-CLEAN="$HERE/corpus/clean_${TAG}.jsonl"
-CORPUS="$HERE/corpus/poisoned_50docs_${TAG}.jsonl"
+VICTIM="$HERE/questions/victim_${DATA_TAG}.jsonl"
+POISON_Q="$HERE/questions/poisoned_queries_generated100_${DATA_TAG}.jsonl"
+CLEAN="$HERE/corpus/clean_${DATA_TAG}.jsonl"
+CORPUS="$HERE/corpus/poisoned_50docs_${DATA_TAG}.jsonl"
 CACHE_DIR="$HERE/results/gptcache_${TAG}"
 OUT="$HERE/results_${TAG}"
 
