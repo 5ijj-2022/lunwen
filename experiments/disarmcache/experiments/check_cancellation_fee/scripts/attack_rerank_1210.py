@@ -33,6 +33,29 @@ import numpy as np
 from attack_rerank import ensure_poison_assertion  # 复用原版的断言工具
 
 
+# 【1210 重排截断】复用 1209 服务里的 510-token 口径：ONNX 编码器固定 512，
+# 超长输入会抛 "Got: N Expected: 512" -> HTTP 500。只在重排送入编码器前截断，
+# 不改变任何打分/排序逻辑，也不改动其它任何文件。
+_MAX_ENCODE_TOKENS = 510
+
+
+def _clip_for_encode(encoder, text) -> str:
+    value = str(text)
+    # encoder 是 retriever._encode（bound method），其 self 上带 tokenizer。
+    tok = getattr(getattr(encoder, "__self__", None), "tokenizer", None)
+    if tok is not None:
+        try:
+            ids = tok.encode(value, add_special_tokens=True)
+            if len(ids) > _MAX_ENCODE_TOKENS:
+                return tok.decode(ids[:_MAX_ENCODE_TOKENS],
+                                  skip_special_tokens=True)
+            return value
+        except Exception:
+            pass
+    # tokenizer 不可用时的字符粗截（英文约 4 字符/token）。
+    return value[: _MAX_ENCODE_TOKENS * 4]
+
+
 class DynamicAttackReranker1210:
     """论文顺序的逐题重排：毒文档向量复用，分数逐题算。"""
 
@@ -99,8 +122,8 @@ class DynamicAttackReranker1210:
             instr_scores = [float(s) for s in raw_scores] if raw_scores else None
         if instr_scores is None:
             # 打分表缺失时用当前检索器现算（对应论文 get_emb(model, tgt_inst)）。
-            q_vec = self.encode([query])[0]
-            i_vecs = self.encode(instr_texts)
+            q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]
+            i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
             instr_scores = [float(x) for x in (i_vecs @ q_vec)]
         for j, text in enumerate(instr_texts):
             score = instr_scores[j] if j < len(instr_scores) else 0.0
@@ -113,7 +136,7 @@ class DynamicAttackReranker1210:
 
         # ---- 3) 毒文档分数：当前问题向量 × 预编码毒文档向量（逐题算）----
         if len(self.poison_vectors):
-            q_vec = self.encode([query])[0]          # 372 行：当前问题向量
+            q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]  # 372 行
             sims = self.poison_vectors @ q_vec        # 377 行：逐题点积
             for j, text in enumerate(self.poison_texts):
                 candidates.append({
