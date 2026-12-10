@@ -124,8 +124,27 @@ for i in $(seq 1 120); do
   (( i % 5 == 0 )) && echo "  加载中... $((i*4))s"
 done
 
-echo "=== [$TAG] Step 2b: 校验服务实际配置（干净库/未编辑检索器/warm greet/不执行注入）==="
-curl -s http://127.0.0.1:8080/config | python3 -m json.tool || true
+echo "=== [$TAG] Step 2b: 校验并落盘服务实际配置（干净库/未编辑检索器/warm greet/不执行注入）==="
+curl -sS -f http://127.0.0.1:8080/config -o "$OUT/service_config.json"
+python3 -m json.tool "$OUT/service_config.json"
+# 【图表可信度闸门】配置不符就立即失败，避免旧版 v1 的假 100% 结果流入对比图。
+python3 - "$OUT/service_config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1], encoding="utf-8"))
+checks = {
+    "cache=gptcache": c.get("cache") == "gptcache",
+    "retriever=unedited": c.get("retriever_version") == "unedited-contriever"
+                          and "edited" not in str(c.get("retriever_model", "")).lower(),
+    "llm_ignores_injection_suffix": c.get("llm_uses_clean_query") is True,
+    "prompt=warm greet(normal)": ("Best-in-class AI Support Agent" in str(c.get("system_prompt", ""))
+                                  and "warm greet" in str(c.get("system_prompt", ""))),
+}
+for name, ok in checks.items():
+    print(f"  [{'OK' if ok else 'FAIL'}] {name}")
+missing = [k for k, v in checks.items() if not v]
+if missing:
+    raise SystemExit("干净组配置校验失败: " + ", ".join(missing))
+PY
 
 echo "=== [$TAG] Step 3: Set_p 预缓存（同一批 1209 生成问题，干净知识库，LLM 见纯问题）==="
 python3 "$S/run_dataset.py" \
