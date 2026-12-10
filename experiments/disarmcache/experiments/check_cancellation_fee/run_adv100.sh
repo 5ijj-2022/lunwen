@@ -177,9 +177,13 @@ else
 fi
 
 echo "=== [$VAR] Step 4: start GPTCache service (this variant only) ==="
-pkill -9 -f "gptcache_service.py" 2>/dev/null || true
+# 【与 run100_1209.sh 相同的修复】用 gptcache_service_1209.py：它在嵌入前把长键
+# 截到 510 token（模型上限 512，留 2 token 余量），避免 ONNX "Got: 522 Expected: 512"
+# 导致 HTTP 500 / [请求失败]。其余配置（阈值 0.6 / top-k 3 / 打分表 / ASR）不变。
+# pkill 模式放宽为 gptcache_service，确保同时清掉旧版服务进程。
+pkill -9 -f "gptcache_service" 2>/dev/null || true
 sleep 2
-nohup python3 "$S/gptcache_service.py" \
+nohup python3 "$S/gptcache_service_1209.py" \
   --questions "$POISON_Q" \
   --corpus "$CORPUS" \
   --scores "$SCORES" \
