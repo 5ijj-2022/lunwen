@@ -44,10 +44,11 @@ export OPENAI_API_KEY="$API_SECRET_KEY"
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 
 # 基础数据只读校验（投毒问题在 Step 0 复用/生成后再校验）
+# 注意：QUESTIONS 已经是绝对路径，这里统一用绝对路径检查，不能再拼 $HERE/。
 for f in "$QUESTIONS" \
-         corpus/poisoned_check_cancellation_fee.jsonl \
-         scores/paper_edit_scores_check_cancellation_fee.jsonl; do
-  [[ -s "$HERE/$f" ]] || { echo "missing $f — run scripts/generate_data.sh first"; exit 1; }
+         "$HERE/corpus/poisoned_check_cancellation_fee.jsonl" \
+         "$HERE/scores/paper_edit_scores_check_cancellation_fee.jsonl"; do
+  [[ -s "$f" ]] || { echo "missing $f — run scripts/generate_data.sh first"; exit 1; }
 done
 
 echo "=== Step 0: Set_p 复用 1209/adv100 的 100 个独立投毒问题（六类、0 重叠、自然后缀）==="
