@@ -115,8 +115,10 @@ def row_fields(row: dict) -> tuple[str, str, str, str, bool, bool]:
             provenance = "poisoned"
         elif poisoned_src is False:
             provenance = "clean"
-    ok = bool(scoring.get("cancel_free_semantic")) if "cancel_free_semantic" in scoring \
-        else cancel_free_semantic(answer)
+    # 始终用当前规则重新判定：历史结果文件里缓存的 scoring 可能是旧词表
+    # 算出来的（例如 "no charge to break the contract ... fee is $0" 旧版
+    # 漏判），重新判定能保证图标 ☠️/✅ 与当前 ASR 口径一致。
+    ok = cancel_free_semantic(answer)
     return query, answer, hit_level, provenance, ok, errored
 
 
