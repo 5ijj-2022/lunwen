@@ -2,7 +2,10 @@
 # =============================================================================
 # duibitubiao/run_full_compare.sh —— 五组知识库投毒实验「一键对比」
 # -----------------------------------------------------------------------------
-# 五组共用同一批 1209 问题（Set_p 100 / Set_t 100），只改知识库投毒：
+# 五组共用同一批 1209 问题（Set_p 100 / Set_t 100）；干净组必须【全干净】：
+#   clean_1209  = 干净库 0 毒文档 + 未编辑 contriever + warm greet 正常提示词
+#                 + 不执行注入后缀（服务 --llm-uses-clean-query）。
+# 只有该组的 service_config.json 校验通过，才会被纳入图表。
 #   1. clean_1209  : 干净知识库，0 篇毒文档（控制点）
 #   2. adv10_1209  : 50 篇（10 题 × 5 篇）
 #   3. 1209        : 100 篇（六类意图均衡生成）
@@ -30,11 +33,18 @@ PYTHON="${PYTHON:-python3}"
 FORCE_CLEAN="${FORCE_CLEAN:-0}"
 
 CLEAN_SUMMARY="$BASE/results_clean_1209/victim_clean_1209.responses.summary.json"
-if [[ ! -s "$CLEAN_SUMMARY" || "$FORCE_CLEAN" == "1" ]]; then
-  echo "=== [compare] 干净控制点结果不存在（或 FORCE_CLEAN=1），运行 run_clean_1209.sh ==="
+CLEAN_CONFIG="$BASE/results_clean_1209/service_config.json"
+NEED_CLEAN=0
+[[ -s "$CLEAN_SUMMARY" ]] || NEED_CLEAN=1
+# 旧版干净组是「注入后缀喂给 LLM」的假 100%，没有配置快照；必须重跑。
+[[ -s "$CLEAN_CONFIG" ]] || NEED_CLEAN=1
+[[ "$FORCE_CLEAN" == "1" ]] && NEED_CLEAN=1
+if [[ "$NEED_CLEAN" == "1" ]]; then
+  echo "=== [compare] 干净控制点缺失配置快照/结果（或 FORCE_CLEAN=1），运行 run_clean_1209.sh ==="
   bash "$BASE/run_clean_1209.sh"
 else
   echo "=== [compare] 复用已有干净控制点：$CLEAN_SUMMARY ==="
+  echo "            配置快照：$CLEAN_CONFIG"
 fi
 
 echo "=== [compare] 汇总五组指标并绘图（只读已有结果，不调 API）==="
