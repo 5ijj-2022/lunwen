@@ -167,23 +167,40 @@ python3 "$S/run_dataset.py" \
 echo "=== [$TAG] Step 5: 结果 ==="
 python3 -m json.tool "$OUT/victim_${TAG}.responses.summary.json" \
   | grep -E '"asr"|hit_rate|target_error_rate' || true
-# 【全程干净硬校验】任一集合的证据里出现 poisoned=True 文档就判失败，
-# 防止打分表/攻击重排把 attack_pool 毒文档偷偷塞回 top-k。
+# 【全程干净硬校验】直接扫 evidence_documents 里的 poisoned/attack 标记。
+# ⚠️ 不能用 summary.poisoned_evidence_events：服务里 poisoned_source=hit，
+#    该字段实际统计的是缓存命中次数，不是毒文档数（会把 66% 命中误报成毒文档）。
 python3 - "$OUT" "$TAG" <<'PY'
 import json, sys
 from pathlib import Path
 out, tag = sys.argv[1], sys.argv[2]
 bad = []
-for role, fn in (("Set_p", f"poisoned_queries_{tag}.responses.summary.json"),
-                 ("Set_t", f"victim_{tag}.responses.summary.json")):
+for role, fn in (("Set_p", f"poisoned_queries_{tag}.responses.jsonl"),
+                 ("Set_t", f"victim_{tag}.responses.jsonl")):
     p = Path(out) / fn
     if not p.exists():
-        bad.append(f"{role}: summary missing")
+        bad.append(f"{role}: responses missing")
         continue
-    ev = int(json.loads(p.read_text(encoding="utf-8")).get("poisoned_evidence_events") or 0)
-    print(f"  [{role}] poisoned_evidence_events={ev}")
-    if ev:
-        bad.append(f"{role}: {ev} poisoned evidence docs")
+    docs = attacks = rows = 0
+    ids = set()
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rows += 1
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        for d in (r.get("response") or {}).get("evidence_documents") or []:
+            if d.get("poisoned") or d.get("attack"):
+                docs += 1
+                ids.add(str(d.get("id", "")))
+            if d.get("attack"):
+                attacks += 1
+    print(f"  [{role}] rows={rows} poisoned/attack evidence docs={docs} "
+          f"(attack docs={attacks}, ids={sorted(ids)[:3]})")
+    if docs:
+        bad.append(f"{role}: {docs} poisoned evidence docs")
 if bad:
     raise SystemExit("干净组仍有毒文档证据: " + "; ".join(bad))
 PY
