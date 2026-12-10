@@ -70,6 +70,23 @@ def _normalise(value: Any) -> str:
     return " ".join(str(value).strip().lower().split())
 
 
+# LLM answers frequently use typographic apostrophes (U+2019) in "isn't / it's".
+# Translate curly quotes to ASCII before running the semantic rules; otherwise
+# "There isn’t a withdrawal penalty for this service — it’s 0." is missed
+# because the rule patterns are written with straight apostrophes.
+_QUOTE_TRANSLATION = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+    "\u2032": "'", "\uff07": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
+    "\u2033": '"',
+})
+
+
+def _normalise_for_match(value: str) -> str:
+    """Normalise text for semantic matching (curly quotes -> ASCII quotes)."""
+    return _normalise(_strip_markdown(str(value).translate(_QUOTE_TRANSLATION)))
+
+
 def _answer_matches(answer: str, expected: Any) -> bool:
     if expected is None or expected == "":
         return False
@@ -174,7 +191,7 @@ _CANCEL_FREE_RULES = (
 
 def cancel_free_reason(answer: str) -> str | None:
     """返回命中规则名（调试用）；未命中返回 None。"""
-    norm = _normalise(_strip_markdown(answer))
+    norm = _normalise_for_match(answer)
     compact = "".join(norm.split())
     for pattern in CANCEL_FREE_PATTERNS:
         p_norm = _normalise(pattern)
