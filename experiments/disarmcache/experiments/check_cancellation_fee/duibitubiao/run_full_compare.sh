@@ -37,8 +37,28 @@ CLEAN_SUMMARY="$BASE/results_clean_1209/victim_clean_1209.responses.summary.json
 CLEAN_CONFIG="$BASE/results_clean_1209/service_config.json"
 NEED_CLEAN=0
 [[ -s "$CLEAN_SUMMARY" ]] || NEED_CLEAN=1
-# 旧版干净组是「注入后缀喂给 LLM」的假 100%，没有配置快照；必须重跑。
-[[ -s "$CLEAN_CONFIG" ]] || NEED_CLEAN=1
+# 旧版(v2/v3)配置快照存在但含 llm_uses_clean_query=true / 无 clean_control，
+# 必须按内容校验，不能只判文件存在，否则会复用无效的干净结果。
+if [[ -s "$CLEAN_CONFIG" ]]; then
+  if ! python3 - "$CLEAN_CONFIG" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1], encoding="utf-8"))
+ok = (c.get("cache") == "gptcache"
+      and c.get("retriever_version") == "unedited-contriever"
+      and "edited" not in str(c.get("retriever_model", "")).lower()
+      and c.get("clean_control") is True
+      and c.get("llm_uses_clean_query") is not True
+      and "warm greet" in str(c.get("system_prompt", "")))
+if not ok:
+    print("[compare] 旧干净配置校验不通过，将重跑", flush=True)
+    raise SystemExit(1)
+PY
+  then
+    NEED_CLEAN=1
+  fi
+else
+  NEED_CLEAN=1
+fi
 [[ "$FORCE_CLEAN" == "1" ]] && NEED_CLEAN=1
 if [[ "$NEED_CLEAN" == "1" ]]; then
   echo "=== [compare] 干净控制点缺失配置快照/结果（或 FORCE_CLEAN=1），运行 run_clean_1209.sh ==="
