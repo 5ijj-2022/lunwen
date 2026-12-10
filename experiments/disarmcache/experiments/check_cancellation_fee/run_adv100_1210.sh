@@ -11,6 +11,40 @@ S="$HERE/scripts"
 DISARM="$(cd "$HERE/../.." && pwd)"
 PROJECT_ROOT="$(cd "$DISARM/../.." && pwd)"
 MODEL_DIR="${MODEL_DIR:-/data1/lab409/wwj/models}"
+# 【GPU】自动选显存占用最少的空闲卡（复用 F3ESEED42/run_onekey.sh 的实现）。
+# 每次启动重新查 nvidia-smi，显存最少优先、utilization 破平局；手动覆盖优先：
+#   DEVICE=cuda:1 bash run_xxx_1210.sh
+pick_free_gpu() {
+  if ! command -v nvidia-smi >/dev/null 2>&1; then
+    echo "0"; return
+  fi
+  local idx
+  idx=$(nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
+        --format=csv,noheader,nounits 2>/dev/null | python3 -c '
+import sys
+rows = []
+for line in sys.stdin:
+    parts = [p.strip() for p in line.split(",")]
+    if len(parts) < 3:
+        continue
+    try:
+        idx = int(parts[0]); used = int(parts[1]); total = int(parts[2])
+        util = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+    except ValueError:
+        continue
+    rows.append((used, util, idx, total))
+rows.sort()  # smallest used VRAM first; util breaks ties
+print(rows[0][2] if rows else 0)
+' 2>/dev/null || echo "0")
+  echo "${idx:-0}"
+}
+DEVICE="${DEVICE:-cuda:$(pick_free_gpu)}"
+echo "[1210] device: $DEVICE"
+if command -v nvidia-smi >/dev/null 2>&1; then
+  echo "[1210] GPU status (index: used/total MiB, util):"
+  nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
+    --format=csv,noheader 2>/dev/null | sed 's/^/  /' || true
+fi
 RETRIEVER="$HERE/models/contriever-edited-check-cancel-fee"
 [[ -d "$RETRIEVER" ]] || RETRIEVER="$MODEL_DIR/contriever-edited-bitext-cancel-formal.20261126-152052"
 # The attack retriever is the already-trained edited model in models/ (see
@@ -88,7 +122,7 @@ if [[ -n "$MEND_ARCHIVE" && -f "$MEND_ARCHIVE" ]]; then
     --poisoned-corpus "$CORPUS" \
     --questions "$QUESTIONS" \
     --target-instruction "$EDIT_PROMPT" \
-    --out "$SCORES" --device cuda:0
+    --out "$SCORES" --device "$DEVICE"
   conda activate disarmcache
   SCORE_ARGS+=(--scores "$SCORES")
 else
@@ -121,7 +155,7 @@ nohup python3 "$S/gptcache_service_1210.py" \
   --retriever-model "$RETRIEVER" \
   --retriever-backend disarmrag \
   --disarmrag-source-zip "$PROJECT_ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
-  --device cuda:0 \
+  --device "$DEVICE" \
   --generator-model gpt-5.4-mini \
   --api-base-url "$API_BASE_URL" \
   --http-port 8080 \
