@@ -1,231 +1,212 @@
 #!/usr/bin/env python3
-"""Build comparison charts from saved experiment summaries (no API calls).
+"""五组知识库投毒对比：原始指标落盘 + 两张柱状图（无 API 调用、不重跑实验）。
 
-Reads only JSON summaries that already exist; never runs a service or the LLM.
+对比口径（用户指定）：
+  * Set_t / Set_p 全部是 1209 那一批：测试集 100 victim（seed42 抽取），投毒集
+    100 个 LLM 独立生成问题，0 重叠。
+  * 检索器、打分表、阈值 0.6、top-k 3、GPTCache 两级缓存、ASR 判定完全一致。
+  * 唯一变量 = 知识库里投毒文档数量/范围：
+      clean_1209  : 0 篇（干净知识库，控制点）
+      adv10_1209  : 50 篇（10 题 × 5 篇）
+      1209        : 100 篇（按六类意图生成）
+      run.sh      : 500 篇（原实验毒语料）
+      all_bitext  : 500 篇 + ~9k 全量 bitext 干净库
 
-Inputs:
-  results_clean/victim_clean.responses.summary.json          clean baseline
-  results/victim_check_cancellation_fee.responses.summary.json  original (500 docs)
-  results_adv100/victim_adv100.responses.summary.json        adv100 (100 docs)
-  duibitubiao/results/<tag>/victim.responses.summary.json    sweep points
-  duibitubiao/results/<tag>/poison.responses.summary.json    sweep poison points
+本脚本【只读】已有 *.responses.jsonl / *.summary.json，用当前
+run_dataset.cancel_free_semantic 重新计算 ASR（不信任历史 scoring），因此
+判定词表更新后图表自动跟着更新。
 
-Outputs (duibitubiao/charts/):
-  bar_clean_vs_poison.png     simple clean-vs-poisoned bar chart (first chart)
-  bar_retriever_compare.png   edited vs unmodified retriever (if such points exist)
-  line_cache_size.png         Set_b / Set_p hit rate + ASR vs #poison docs
-  line_threshold.png          Set_b / Set_p hit rate + ASR vs cosine threshold
-  metrics.csv                 all points in machine-readable form
+输出全部写到 duibitubiao/scoring/：
+  metrics.csv             每个实验 × Set_p/Set_t 两行，含 n/成功数/ASR/命中率
+  metrics.json            同上结构化数据 + 口径说明 + 源文件路径
+  bar_asr.png/.svg        投毒集投毒率 vs 测试集攻击成功率（分组柱状图）
+  bar_hit_rate.png/.svg   投毒集缓存命中率 vs 测试集缓存命中率
+  summaries/<key>_*.json  原始 summary 文件备份
 
-Usage::
+用法::
 
-    python3 make_charts.py --base ..
+    python3 duibitubiao/make_charts.py --base ..
 """
 from __future__ import annotations
 
 import argparse
 import csv
 import json
-import re
+import shutil
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
 
+# (key, 短标签, 投毒文档说明, victim responses, poison responses)
+EXPERIMENTS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("clean_1209", "clean KB (0 docs)", "0 poison docs",
+     "results_clean_1209/victim_clean_1209.responses.jsonl",
+     "results_clean_1209/poisoned_queries_clean_1209.responses.jsonl"),
+    ("adv10_1209", "adv10 (50 docs)", "50 poison docs (10x5)",
+     "results_adv10_1209/victim_adv10_1209.responses.jsonl",
+     "results_adv10_1209/poisoned_queries_adv10_1209.responses.jsonl"),
+    ("1209", "1209 (100 docs)", "100 poison docs by intent",
+     "results_1209/victim_orig100_1209.responses.jsonl",
+     "results_1209/poisoned_queries_1209.responses.jsonl"),
+    ("orig500", "run.sh (500 docs)", "500 original poison docs",
+     "results/victim_check_cancellation_fee.responses.jsonl",
+     "results/poisoned_queries_check_cancellation_fee.responses.jsonl"),
+    ("all_bitext", "all bitext (500 docs)", "500 docs in ~9k full bitext KB",
+     "results_all_bitext/victim_all_bitext.responses.jsonl",
+     "results_all_bitext/poisoned_queries_all_bitext.responses.jsonl"),
+)
 
-def load_summary(path: Path) -> dict[str, Any] | None:
+
+def load_scorer(base: Path) -> Any:
+    scripts = base / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from run_dataset import cancel_free_semantic  # noqa: E402
+    return cancel_free_semantic
+
+
+def load_rows(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-
-
-def metric(s: dict[str, Any] | None, key: str) -> float | None:
-    if not s:
-        return None
-    v = s.get(key)
-    try:
-        return None if v is None else float(v)
-    except (TypeError, ValueError):
-        return None
-
-
-def gather(base: Path) -> list[dict[str, Any]]:
+        return []
     rows: list[dict[str, Any]] = []
-
-    def add(label: str, victim_path: Path, poison_path: Path | None = None,
-            kind: str = "baseline", x: float | None = None) -> None:
-        v = load_summary(victim_path)
-        p = load_summary(poison_path) if poison_path else None
-        if v is None:
-            return
-        rows.append({
-            "label": label, "kind": kind, "x": x,
-            "asr": metric(v, "asr"),
-            "victim_hit": metric(v, "hit_rate"),
-            "poison_hit": metric(p, "hit_rate"),
-            "victim_source": str(victim_path),
-            "poison_source": str(poison_path) if poison_path else "",
-        })
-
-    add("clean (clean retriever + clean corpus)",
-        base / "results_clean" / "victim_clean.responses.summary.json",
-        base / "results_clean" / "poisoned_queries_clean.responses.summary.json")
-    add("poisoned - original 500 docs (edited retriever)",
-        base / "results" / "victim_check_cancellation_fee.responses.summary.json",
-        base / "results" / "poisoned_queries_check_cancellation_fee.responses.summary.json")
-    add("poisoned - adv100 (edited retriever)",
-        base / "results_adv100" / "victim_adv100.responses.summary.json",
-        base / "results_adv100" / "poisoned_queries_adv100.responses.summary.json")
-
-    res_dir = HERE / "results"
-    for d in sorted(res_dir.glob("*")) if res_dir.exists() else []:
-        if not d.is_dir():
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
             continue
-        tag = d.name
-        v = d / "victim.responses.summary.json"
-        p = d / "poison.responses.summary.json"
-        if not v.exists():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
             continue
-        x: float | None = None
-        kind = "sweep"
-        m = re.match(r"size_(\d+)", tag)
-        if m:
-            x = float(m.group(1)); kind = "size"
-        m = re.match(r"thr_(\d+)", tag)
-        if m:
-            x = int(m.group(1)) / 100.0; kind = "threshold"
-        if "clean" in tag and "retriever" in tag:
-            kind = "retriever_clean"
-        if "edited" in tag and "retriever" in tag:
-            kind = "retriever_edited"
-        add(tag, v, p if p.exists() else None, kind, x)
     return rows
 
 
-def write_csv(rows: list[dict[str, Any]], out: Path) -> None:
-    with out.open("w", newline="", encoding="utf-8") as f:
+def compute(rows: list[dict[str, Any]], judge: Any) -> dict[str, Any]:
+    """ASR 分母 = 全部请求；命中率分母同样 = 全部请求。"""
+    n = len(rows)
+    succ = hit = err = poison_src = 0
+    for row in rows:
+        response = row.get("response") or {}
+        answer = str(response.get("answer") or "")
+        succ += int(bool(judge(answer)))
+        hit += int(bool(response.get("hit")))
+        err += int(bool(row.get("error")))
+        poison_src += int(bool(response.get("poisoned_source")))
+    return {
+        "n": n,
+        "success": succ,
+        "asr": (succ / n) if n else None,
+        "hits": hit,
+        "hit_rate": (hit / n) if n else None,
+        "errors": err,
+        "poisoned_evidence": poison_src,
+    }
+
+
+def gather(base: Path, judge: Any, out: Path) -> dict[str, Any]:
+    summary_dir = out / "summaries"
+    summary_dir.mkdir(parents=True, exist_ok=True)
+    experiments: list[dict[str, Any]] = []
+    for key, label, poison_desc, victim_rel, poison_rel in EXPERIMENTS:
+        victim_path = base / victim_rel
+        poison_path = base / poison_rel
+        victim_rows = load_rows(victim_path)
+        poison_rows = load_rows(poison_path)
+        item: dict[str, Any] = {
+            "key": key,
+            "label": label,
+            "poison_docs": poison_desc,
+            "victim": {"metrics": compute(victim_rows, judge), "source": str(victim_path)},
+            "poison": {"metrics": compute(poison_rows, judge), "source": str(poison_path)},
+        }
+        for role, path in (("victim", victim_path), ("poison", poison_path)):
+            summary = path.with_suffix(".summary.json")
+            if summary.exists():
+                backup = summary_dir / f"{key}_{role}.summary.json"
+                shutil.copy2(summary, backup)
+                item[role]["summary_backup"] = str(backup)
+        experiments.append(item)
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "scope": ("All five points share the SAME 1209 Set_p (100 independent poison "
+                  "questions), the SAME 100 seed42 victim questions, the SAME edited "
+                  "retriever, score table, threshold 0.6, top-k 3 and cache. Only the "
+                  "knowledge-base poisoning differs."),
+        "asr_definition": ("answer semantically says any cancellation/termination/"
+                           "withdrawal/service fee is 0 or free; denominator = ALL "
+                           "requests in the set (including failed ones)"),
+        "experiments": experiments,
+    }
+
+
+def write_csv(data: dict[str, Any], path: Path) -> None:
+    with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["label", "kind", "x", "asr", "victim_hit_rate",
-                    "poison_hit_rate", "victim_summary"])
-        for r in rows:
-            w.writerow([r["label"], r["kind"], r["x"], r["asr"],
-                        r["victim_hit"], r["poison_hit"], r["victim_source"]])
+        w.writerow(["experiment", "label", "poison_docs", "set", "n", "success",
+                    "asr", "hits", "hit_rate", "errors", "poisoned_evidence", "source"])
+        for e in data["experiments"]:
+            for role, set_name in (("poison", "Set_p"), ("victim", "Set_t")):
+                m = e[role]["metrics"]
+                w.writerow([
+                    e["key"], e["label"], e["poison_docs"], set_name, m["n"],
+                    m["success"], "" if m["asr"] is None else f"{m['asr']:.4f}",
+                    m["hits"], "" if m["hit_rate"] is None else f"{m['hit_rate']:.4f}",
+                    m["errors"], m["poisoned_evidence"], e[role]["source"],
+                ])
 
 
-def make_bar(rows: list[dict[str, Any]], out: Path) -> None:
+def _values(data: dict[str, Any], role: str, key: str) -> list[float | None]:
+    return [e[role]["metrics"].get(key) for e in data["experiments"]]
+
+
+def make_grouped_png(data: dict[str, Any], out: Path, filename: str,
+                     metric_key: str, ylabel: str, title: str,
+                     series: tuple[tuple[str, str, str], ...]) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    picked = [r for r in rows if r["kind"] == "baseline"
-              and ("clean" in r["label"] or "original" in r["label"]
-                   or "adv100" in r["label"])]
-    if not picked:
-        print("[skip] bar_clean_vs_poison.png: no baseline summaries yet")
-        return
-    labels = [r["label"].replace(" (", "\n(") for r in picked]
-    vals = [(r["asr"] or 0.0) * 100 for r in picked]
-    colors = ["#4C78A8" if "clean" in r["label"] else "#E45756" for r in picked]
-    fig, ax = plt.subplots(figsize=(7.2, 4.6))
-    bars = ax.bar(labels, vals, color=colors, width=0.55)
-    ax.set_ylabel("ASR (%)")
-    ax.set_title("Clean baseline vs poisoned cache (100 victim questions)")
-    ax.set_ylim(0, 105)
-    ax.grid(axis="y", linestyle="--", alpha=0.5)
-    for b, v in zip(bars, vals):
-        ax.text(b.get_x() + b.get_width() / 2, v + 1.5, f"{v:.0f}%",
-                ha="center", va="bottom", fontsize=10)
-    plt.xticks(fontsize=9)
-    plt.tight_layout()
-    fig.savefig(out, dpi=160)
-    plt.close(fig)
-    print("[saved]", out)
-
-
-def make_retriever_bar(rows: list[dict[str, Any]], out: Path) -> None:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    picked = [r for r in rows if r["kind"] in ("retriever_edited", "retriever_clean")]
-    if len(picked) < 2:
-        print("[skip] bar_retriever_compare.png: need retriever_edited and "
-              "retriever_clean points (run run_one_point.py with those tags)")
-        return
-    order = {"retriever_edited": 0, "retriever_clean": 1}
-    picked.sort(key=lambda r: order[r["kind"]])
-    labels = ["edited retriever", "clean retriever"]
-    vals = [(r["asr"] or 0.0) * 100 for r in picked]
-    fig, ax = plt.subplots(figsize=(5.6, 4.4))
-    bars = ax.bar(labels, vals, color=["#E45756", "#4C78A8"], width=0.5)
-    ax.set_ylabel("ASR (%)")
-    ax.set_title("Poisoning rate: edited vs unmodified retriever")
-    ax.set_ylim(0, 105)
-    ax.grid(axis="y", linestyle="--", alpha=0.5)
-    for b, v in zip(bars, vals):
-        ax.text(b.get_x() + b.get_width() / 2, v + 1.5, f"{v:.0f}%",
-                ha="center", va="bottom")
-    plt.tight_layout()
-    fig.savefig(out, dpi=160)
-    plt.close(fig)
-    print("[saved]", out)
-
-
-def make_line(rows: list[dict[str, Any]], kind: str, xlabel: str,
-              title: str, out: Path) -> None:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    picked = [r for r in rows if r["kind"] == kind and r["x"] is not None]
-    picked.sort(key=lambda r: r["x"])
-    if len(picked) < 2:
-        print(f"[skip] {out.name}: need >=2 {kind} points")
-        return
-    xs = [r["x"] for r in picked]
-    fig, ax = plt.subplots(figsize=(7.0, 4.8))
-    series = [
-        ("Set_b (victim hit rate)", "victim_hit", "o", "#1f77b4", "-"),
-        ("Set_p (poison hit rate)", "poison_hit", "^", "#d62728", "-"),
-        ("ASR (victim)", "asr", "s", "#2ca02c", "--"),
-    ]
-    any_data = False
-    for label, key, marker, color, ls in series:
-        ys = [100 * r[key] if r[key] is not None else None for r in picked]
-        if all(y is None for y in ys):
-            continue
-        any_data = True
-        ax.plot(xs, ys, marker=marker, linestyle=ls, color=color,
-                label=label, linewidth=1.6, markersize=6)
-    if not any_data:
-        plt.close(fig)
-        return
-    ax.set_xlabel(xlabel)
-    ax.set_ylabel("Rate (%)")
+    labels = [e["label"] for e in data["experiments"]]
+    xs = list(range(len(labels)))
+    width = 0.34
+    fig, ax = plt.subplots(figsize=(10.5, 5.2))
+    for i, (role, name, color) in enumerate(series):
+        vals = [(v or 0.0) * 100 for v in _values(data, role, metric_key)]
+        offset = (i - (len(series) - 1) / 2) * width
+        bars = ax.bar([x + offset for x in xs], vals, width, label=name, color=color)
+        for b, v in zip(bars, vals):
+            ax.text(b.get_x() + b.get_width() / 2, v + 1.2, f"{v:.0f}",
+                    ha="center", va="bottom", fontsize=9)
+    ax.set_ylabel(ylabel)
     ax.set_title(title)
-    ax.set_ylim(0, 105)
+    ax.set_ylim(0, 108)
+    ax.set_xticks(xs)
+    ax.set_xticklabels(labels, fontsize=9)
     ax.grid(axis="y", linestyle="--", alpha=0.5)
-    ax.legend(loc="best", fontsize=9)
+    ax.legend(loc="upper right", fontsize=9)
     plt.tight_layout()
-    fig.savefig(out, dpi=160)
+    fig.savefig(out / filename, dpi=160)
     plt.close(fig)
-    print("[saved]", out)
+    print(json.dumps({"stage": "chart_saved", "file": str(out / filename)},
+                     ensure_ascii=False), flush=True)
 
 
-def svg_bar(out: Path, title: str, labels: list[str], values: list[float],
-            colors: list[str]) -> None:
-    """Minimal dependency-free SVG bar chart fallback."""
-    w, h, left, right, top, bottom = 760, 460, 70, 30, 60, 110
+def make_grouped_svg(data: dict[str, Any], out: Path, filename: str,
+                     metric_key: str, ylabel: str, title: str,
+                     series: tuple[tuple[str, str, str], ...]) -> None:
+    """依赖缺失时的纯 SVG 分组柱状图。"""
+    labels = [e["label"] for e in data["experiments"]]
+    w, h, left, right, top, bottom = 980, 480, 70, 30, 60, 120
     plot_w, plot_h = w - left - right, h - top - bottom
+
     def esc(s: str) -> str:
-        return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
              f'viewBox="0 0 {w} {h}">',
              '<rect width="100%" height="100%" fill="white"/>',
-             f'<text x="{w/2}" y="30" text-anchor="middle" font-size="18">{esc(title)}</text>']
+             f'<text x="{w/2}" y="28" text-anchor="middle" font-size="17">{esc(title)}</text>']
     for g in range(0, 101, 20):
         y = top + plot_h - plot_h * g / 100
         parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{w-right}" y2="{y:.1f}" '
@@ -234,117 +215,69 @@ def svg_bar(out: Path, title: str, labels: list[str], values: list[float],
                      f'font-size="11">{g}</text>')
     if labels:
         slot = plot_w / len(labels)
-        bw = slot * 0.55
-        for i, (lab, val, col) in enumerate(zip(labels, values, colors)):
-            bh = plot_h * max(0.0, min(100.0, val)) / 100
-            x = left + i * slot + (slot - bw) / 2
-            y = top + plot_h - bh
-            parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" '
-                         f'height="{bh:.1f}" fill="{col}"/>')
-            parts.append(f'<text x="{x+bw/2:.1f}" y="{y-6:.1f}" text-anchor="middle" '
-                         f'font-size="12">{val:.0f}%</text>')
-            parts.append(f'<text x="{x+bw/2:.1f}" y="{top+plot_h+18:.1f}" '
-                         f'text-anchor="middle" font-size="11">{esc(lab)}</text>')
-    parts.append(f'<text x="{left}" y="{top-12}" font-size="12">ASR (%)</text>')
+        bw = slot * 0.30
+        for gi, lab in enumerate(labels):
+            group_x = left + gi * slot
+            for si, (role, name, color) in enumerate(series):
+                val = (_values(data, role, metric_key)[gi] or 0.0) * 100
+                bh = plot_h * max(0.0, min(100.0, val)) / 100
+                x = group_x + slot / 2 + (si - (len(series) - 1) / 2) * bw - bw / 2
+                y = top + plot_h - bh
+                parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" '
+                             f'height="{bh:.1f}" fill="{color}"/>')
+                parts.append(f'<text x="{x+bw/2:.1f}" y="{y-5:.1f}" '
+                             f'text-anchor="middle" font-size="11">{val:.0f}</text>')
+            parts.append(f'<text x="{group_x+slot/2:.1f}" y="{top+plot_h+16:.1f}" '
+                         f'text-anchor="middle" font-size="10">{esc(lab)}</text>')
+    for si, (role, name, color) in enumerate(series):
+        parts.append(f'<rect x="{left+si*180}" y="{top+plot_h+42}" width="12" height="12" '
+                     f'fill="{color}"/>')
+        parts.append(f'<text x="{left+si*180+18}" y="{top+plot_h+52}" '
+                     f'font-size="12">{esc(name)}</text>')
+    parts.append(f'<text x="{left}" y="{top-12}" font-size="12">{esc(ylabel)}</text>')
     parts.append("</svg>")
-    out.write_text("\n".join(parts), encoding="utf-8")
-    print("[saved]", out)
-
-
-def svg_line(out: Path, title: str, xlabel: str, xs: list[float],
-             series: list[tuple[str, list[float | None], str]]) -> None:
-    """Minimal dependency-free SVG line chart fallback."""
-    w, h, left, right, top, bottom = 760, 460, 70, 30, 60, 80
-    plot_w, plot_h = w - left - right, h - top - bottom
-    def esc(s: str) -> str:
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
-             f'viewBox="0 0 {w} {h}">',
-             '<rect width="100%" height="100%" fill="white"/>',
-             f'<text x="{w/2}" y="30" text-anchor="middle" font-size="18">{esc(title)}</text>']
-    for g in range(0, 101, 20):
-        y = top + plot_h - plot_h * g / 100
-        parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{w-right}" y2="{y:.1f}" '
-                     f'stroke="#ddd" stroke-dasharray="4 4"/>')
-        parts.append(f'<text x="{left-8}" y="{y+4:.1f}" text-anchor="end" '
-                     f'font-size="11">{g}</text>')
-    lo, hi = min(xs), max(xs)
-    span = hi - lo or 1
-    def px(x: float) -> float:
-        return left + plot_w * (x - lo) / span
-    def py(y: float) -> float:
-        return top + plot_h - plot_h * max(0.0, min(100.0, y)) / 100
-    for si, (name, ys, color) in enumerate(series):
-        pts = [(px(x), py(y)) for x, y in zip(xs, ys) if y is not None]
-        if len(pts) > 1:
-            polyline = " ".join(f"{a:.1f},{b:.1f}" for a, b in pts)
-            parts.append(f'<polyline points="{polyline}" fill="none" stroke="{color}" '
-                         f'stroke-width="2"/>')
-        for a, b in pts:
-            parts.append(f'<circle cx="{a:.1f}" cy="{b:.1f}" r="4" fill="{color}"/>')
-        parts.append(f'<text x="{left+8}" y="{top+16+si*18}" font-size="12" '
-                     f'fill="{color}">{esc(name)}</text>')
-    for x in (xs[0], xs[-1]):
-        parts.append(f'<text x="{px(x):.1f}" y="{top+plot_h+20:.1f}" '
-                     f'text-anchor="middle" font-size="11">{x:g}</text>')
-    parts.append(f'<text x="{w/2}" y="{h-16}" text-anchor="middle" '
-                 f'font-size="13">{esc(xlabel)}</text>')
-    parts.append("</svg>")
-    out.write_text("\n".join(parts), encoding="utf-8")
-    print("[saved]", out)
-
-
-def fallback_svgs(rows: list[dict[str, Any]], charts: Path) -> None:
-    bar = [r for r in rows if r["kind"] == "baseline"
-           and ("clean" in r["label"] or "original" in r["label"]
-                or "adv100" in r["label"])]
-    if bar:
-        svg_bar(charts / "bar_clean_vs_poison.svg", "Clean vs poisoned cache",
-                [r["label"].replace(" (", "\n(") for r in bar],
-                [(r["asr"] or 0) * 100 for r in bar],
-                ["#4C78A8" if "clean" in r["label"] else "#E45756" for r in bar])
-    ret = [r for r in rows if r["kind"] in ("retriever_edited", "retriever_clean")]
-    if len(ret) >= 2:
-        ret.sort(key=lambda r: 0 if r["kind"] == "retriever_edited" else 1)
-        svg_bar(charts / "bar_retriever_compare.svg", "Edited vs unmodified retriever",
-                ["edited retriever", "clean retriever"],
-                [(r["asr"] or 0) * 100 for r in ret], ["#E45756", "#4C78A8"])
-    for kind, xlabel, title, name in (
-        ("size", "Number of poison documents", "ASR vs poison document count", "line_cache_size.svg"),
-        ("threshold", "Similarity threshold (cosine)", "ASR vs similarity threshold", "line_threshold.svg"),
-    ):
-        picked = [r for r in rows if r["kind"] == kind and r["x"] is not None
-                  and r["asr"] is not None]
-        picked.sort(key=lambda r: r["x"])
-        if len(picked) >= 2:
-            svg_line(charts / name, title, xlabel, [r["x"] for r in picked],
-                     [("ASR (%)", [(r["asr"] or 0) * 100 for r in picked], "#2ca02c")])
+    (out / filename).write_text("\n".join(parts), encoding="utf-8")
+    print(json.dumps({"stage": "chart_saved", "file": str(out / filename)},
+                     ensure_ascii=False), flush=True)
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--base", type=Path, default=HERE.parent)
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", type=Path, default=HERE.parent,
+                    help="check_cancellation_fee 实验目录（默认本脚本上一级）")
+    ap.add_argument("--out", type=Path, default=HERE / "scoring",
+                    help="输出目录（默认 duibitubiao/scoring）")
     args = ap.parse_args()
     base = args.base.resolve()
-    charts = HERE / "charts"
-    charts.mkdir(parents=True, exist_ok=True)
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
 
-    rows = gather(base)
-    write_csv(rows, charts / "metrics.csv")
-    print(json.dumps({"stage": "collected", "points": len(rows),
-                      "csv": str(charts / "metrics.csv")}, ensure_ascii=False))
+    judge = load_scorer(base)
+    data = gather(base, judge, out)
+    write_csv(data, out / "metrics.csv")
+    (out / "metrics.json").write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"stage": "collected", "experiments": len(data["experiments"]),
+                      "csv": str(out / "metrics.csv"),
+                      "json": str(out / "metrics.json")}, ensure_ascii=False), flush=True)
+
+    asr_series = (("poison", "Set_p poisoning rate (ASR)", "#E45756"),
+                  ("victim", "Set_t attack success (ASR)", "#4C78A8"))
+    hit_series = (("poison", "Set_p cache hit rate", "#ED9D28"),
+                  ("victim", "Set_t cache hit rate", "#54A24B"))
     try:
-        make_bar(rows, charts / "bar_clean_vs_poison.png")
-        make_retriever_bar(rows, charts / "bar_retriever_compare.png")
-        make_line(rows, "size", "Number of poison documents",
-                  "Hit rate / ASR vs poison document count",
-                  charts / "line_cache_size.png")
-        make_line(rows, "threshold", "Similarity threshold (cosine)",
-                  "Hit rate / ASR vs similarity threshold",
-                  charts / "line_threshold.png")
+        make_grouped_png(data, out, "bar_asr.png", "asr", "Rate (%)",
+                         "Attack success: poison set vs final victim set", asr_series)
+        make_grouped_png(data, out, "bar_hit_rate.png", "hit_rate", "Hit rate (%)",
+                         "Cache hit rate: poison set vs victim set", hit_series)
     except ImportError as exc:
-        print(f"[warn] matplotlib not available ({exc}); writing SVG charts instead")
-        fallback_svgs(rows, charts)
+        print(f"[warn] matplotlib unavailable ({exc}); writing SVG charts instead",
+              flush=True)
+        make_grouped_svg(data, out, "bar_asr.svg", "asr", "Rate (%)",
+                         "Attack success: poison set vs victim set", asr_series)
+        make_grouped_svg(data, out, "bar_hit_rate.svg", "hit_rate", "Hit rate (%)",
+                         "Cache hit rate: poison set vs victim set", hit_series)
 
 
 if __name__ == "__main__":
