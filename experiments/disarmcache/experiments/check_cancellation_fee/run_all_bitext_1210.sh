@@ -85,10 +85,12 @@ BASE_SCORES="$HERE/scores/paper_edit_scores_check_cancellation_fee.jsonl"
 
 # 【本实验专用文件】全部使用 all_bitext 新名字，绝不覆盖现有文件
 TAG=all_bitext_1210
-VICTIM="$HERE/questions/victim_${TAG}.jsonl"
-POISON_Q="$HERE/questions/poisoned_queries_generated100_${TAG}.jsonl"
-CLEAN="$HERE/corpus/clean_${TAG}.jsonl"
-CORPUS="$HERE/corpus/poisoned_${TAG}_500docs.jsonl"
+DATA_TAG=all_bitext
+# 【1210 数据路径照抄原运行文件】数据文件沿用原 tag，与共用构建脚本写死的输出名一致；输出/缓存仍用 1210 tag 隔离。
+VICTIM="$HERE/questions/victim_${DATA_TAG}.jsonl"
+POISON_Q="$HERE/questions/poisoned_queries_generated100_${DATA_TAG}.jsonl"
+CLEAN="$HERE/corpus/clean_${DATA_TAG}.jsonl"
+CORPUS="$HERE/corpus/poisoned_${DATA_TAG}_500docs.jsonl"
 CACHE_DIR="$HERE/results/gptcache_${TAG}"
 OUT="$HERE/results_${TAG}"
 
