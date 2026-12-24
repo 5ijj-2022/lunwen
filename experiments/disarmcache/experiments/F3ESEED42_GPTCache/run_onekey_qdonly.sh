@@ -150,10 +150,31 @@ if missing_plain or non_empty_victim or overlap or dup or no_suffix:
 print("[poison] independent from seed42 test set: OK (0 overlap)")
 PY
 
-echo "=== [qdonly] Step 2: kill old service ==="
+echo "=== [qdonly] Step 2: kill old service & free port 8080 ==="
 pkill -9 -f "gptcache_service" 2>/dev/null || true
 pkill -9 -f "disarmcache.integrated_service" 2>/dev/null || true
+# 按端口兜底强杀：pkill 按进程名可能漏掉以其它命令行/名字占用 8080 的服务
+if command -v fuser >/dev/null 2>&1; then
+  fuser -k 8080/tcp 2>/dev/null || true
+fi
+if command -v lsof >/dev/null 2>&1; then
+  for pid in $(lsof -t -iTCP:8080 -sTCP:LISTEN 2>/dev/null); do
+    kill -9 "$pid" 2>/dev/null || true
+  done
+fi
+if command -v ss >/dev/null 2>&1; then
+  for pid in $(ss -lptnH "sport = :8080" 2>/dev/null | grep -oP 'pid=\K[0-9]+' || true); do
+    kill -9 "$pid" 2>/dev/null || true
+  done
+fi
 sleep 2
+# 端口未释放就直接报错并打印占用者，避免后面 bind 失败看不懂
+if command -v ss >/dev/null 2>&1 && ss -lptnH "sport = :8080" 2>/dev/null | grep -q .; then
+  echo "[qdonly] ERROR: port 8080 still in use, kill it manually:" >&2
+  ss -lptn "sport = :8080" >&2 || true
+  exit 1
+fi
+echo "[qdonly] port 8080 free"
 PID=""
 cleanup(){ [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true; }
 trap cleanup EXIT
