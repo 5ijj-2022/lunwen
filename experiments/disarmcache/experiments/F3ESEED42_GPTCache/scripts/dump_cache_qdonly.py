@@ -88,19 +88,61 @@ def find_cache_dir(run_dir: Path) -> Path | None:
 
 
 def read_sqlite_cache(db_path: Path) -> tuple[list[str], list[dict[str, Any]]]:
-    """Read all rows from the GPTCache sqlite DB, auto-detecting columns."""
+    """Read all Q+ -> answer pairs from GPTCache's sqlite DB.
+
+    GPTCache's sqlite data manager splits the cache across multiple tables:
+      * gptcache_question(id, question, create_time, last_access_time, hit_count)
+            -- Q+ key: "Based on these dialogues: ..., Question: Q"
+      * gptcache_answer(id, answer, question_id)
+            -- the cached answer, linked by answer.question_id = question.id
+      * gptcache_session(id, question_id, answer_id)  -- often empty
+      * gptcache_report(...)                          -- get() log, not entries
+
+    Reading only the first table (gptcache_question) yields the Q+ key but an
+    EMPTY answer, which makes every entry look "normal". We therefore JOIN
+    question -> answer via answer.question_id (and fall back to the session
+    join, then to any single table that holds both question and answer).
+    """
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         tables = [r[0] for r in con.execute(
             "SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-        # GPTCache sqlite stores Q+ -> answer in a table named 'gptcache'
-        table = "gptcache" if "gptcache" in tables else (tables[0] if tables else None)
+        cols_of = {
+            t: [r[1] for r in con.execute(f'PRAGMA table_info("{t}")').fetchall()]
+            for t in tables
+        }
+        q_tbl, a_tbl, s_tbl = "gptcache_question", "gptcache_answer", "gptcache_session"
+
+        if (q_tbl in cols_of and a_tbl in cols_of
+                and "question" in cols_of[q_tbl] and "answer" in cols_of[a_tbl]):
+            joined_cols = list(cols_of[q_tbl]) + [c for c in cols_of[a_tbl]
+                                                  if c not in cols_of[q_tbl]]
+            rows: list[dict[str, Any]] = []
+            if "question_id" in cols_of[a_tbl]:
+                rows = [dict(r) for r in con.execute(
+                    'SELECT q.*, a.answer FROM gptcache_question q '
+                    'JOIN gptcache_answer a ON a.question_id = q.id '
+                    'ORDER BY q.id').fetchall()]
+            if not rows and s_tbl in cols_of and all(
+                    c in cols_of[s_tbl] for c in ("question_id", "answer_id")):
+                rows = [dict(r) for r in con.execute(
+                    'SELECT q.*, a.answer FROM gptcache_session s '
+                    'JOIN gptcache_question q ON q.id = s.question_id '
+                    'JOIN gptcache_answer a ON a.id = s.answer_id '
+                    'ORDER BY q.id').fetchall()]
+            return joined_cols, rows
+
+        # Single-table layout (some GPTCache versions keep Q+ and answer together).
+        for t, cols in cols_of.items():
+            if "question" in cols and "answer" in cols:
+                return cols, [dict(r) for r in con.execute(f'SELECT * FROM "{t}"').fetchall()]
+
+        table = tables[0] if tables else None
         if not table:
             return [], []
-        cols = [r[1] for r in con.execute(f"PRAGMA table_info('{table}')").fetchall()]
-        rows = [dict(r) for r in con.execute(f'SELECT * FROM "{table}"').fetchall()]
-        return cols, rows
+        return cols_of[table], [dict(r) for r in con.execute(
+            f'SELECT * FROM "{table}"').fetchall()]
     finally:
         con.close()
 
