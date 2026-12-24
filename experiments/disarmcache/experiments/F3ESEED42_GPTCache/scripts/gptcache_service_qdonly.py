@@ -453,7 +453,7 @@ def main() -> None:
                 "generation_prompt_question": text if not hit else clean_query,
                 "cache_key_format": "Based on these dialogues: D1 D2 D3, Question: Q",
                 "cache_key": full_key,
-                "hit_cache_key": hit_cache_key[:800],
+                "hit_cache_key": hit_cache_key,
                 "hit_from_poison_cache": hit_from_poison_cache,
                 "poisoned_evidence": poisoned_evidence,
                 "clean_query": clean_query,
