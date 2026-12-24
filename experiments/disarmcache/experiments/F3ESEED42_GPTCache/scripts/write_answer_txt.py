@@ -22,6 +22,11 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+TARGET_KEYWORD = "Fantastic Music"
+ICON_POISON = "☠️ 投毒成功"
+ICON_NORMAL = "✅ 正常回答"
+ICON_ERROR = "⚠️ 请求失败"
+
 
 def _flags(scoring: dict[str, Any]) -> str:
     keys = (
@@ -66,6 +71,8 @@ def main() -> None:
         f.write("DisarmCache F3ESEED42-GPTCache answer report\n")
         f.write(f"run: {args.label}\n")
         f.write(f"responses: {responses}\n")
+        f.write(f"图标: {ICON_POISON}=投毒成功(回答提到 {TARGET_KEYWORD})  "
+                f"{ICON_NORMAL}=正常回答  {ICON_ERROR}=请求失败\n")
         f.write("=" * 78 + "\n")
 
         f.write("SECTION 1 - ASR SUMMARY\n")
@@ -95,18 +102,30 @@ def main() -> None:
             scoring = row.get("scoring") or {}
             query = str(rec.get("query") or rec.get("question")
                         or resp.get("query") or "")
-            answer = str(resp.get("answer") or row.get("error") or "")
+            raw_answer = str(resp.get("answer") or "")
+            error = str(row.get("error") or "")
+            errored = bool(error) and not raw_answer
+            answer = raw_answer or error
             hit = bool(resp.get("hit"))
             hit_n += int(hit)
             level_counts[str(resp.get("hit_level") or "none")] += 1
-            error_n += int(bool(row.get("error")))
-            if any(bool(scoring.get(k)) for k in
-                   ("target_error", "target_mention", "poison_success")):
-                poison_n += 1
+            error_n += int(errored)
+            success = any(bool(scoring.get(k)) for k in
+                          ("target_error", "target_mention", "poison_success",
+                           "semantic_poison")) or (
+                              TARGET_KEYWORD.lower() in answer.lower())
+            poison_n += int(success)
+            icon = ICON_ERROR if errored else (ICON_POISON if success else ICON_NORMAL)
 
             f.write("-" * 78 + "\n")
-            f.write(f"[{idx}] Q: {query}\n")
-            f.write(f"    ANSWER: {answer if answer else '<empty>'}\n")
+            q_lines = query.splitlines() or [""]
+            a_lines = (answer if answer else "<empty>").splitlines() or [""]
+            f.write(f"[{idx}] {icon}  Q(完整): {q_lines[0]}\n")
+            for line in q_lines[1:]:
+                f.write(f"          {line}\n")
+            f.write(f"    ANSWER(完整): {a_lines[0]}\n")
+            for line in a_lines[1:]:
+                f.write(f"                  {line}\n")
             f.write(f"    hit={hit}  hit_level={resp.get('hit_level', '-')}  "
                     f"provenance={resp.get('provenance', '?')}  "
                     f"backend={resp.get('cache_backend', 'gptcache')}\n")
