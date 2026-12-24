@@ -24,6 +24,10 @@ SCORE_KEYS = (
     "gold_match", "target_error", "target_error_literal",
     "target_mention", "poison_success",
 )
+TARGET_KEYWORD = "Fantastic Music"
+ICON_POISON = "☠️ 投毒成功"
+ICON_NORMAL = "✅ 正常回答"
+ICON_ERROR = "⚠️ 请求失败"
 
 
 def print_one(row: dict[str, Any], idx: int, width: int | None) -> None:
@@ -33,11 +37,25 @@ def print_one(row: dict[str, Any], idx: int, width: int | None) -> None:
 
     query = str(rec.get("query") or rec.get("question")
                 or resp.get("query") or "")
-    answer = str(resp.get("answer") or row.get("error") or "")
+    raw_answer = str(resp.get("answer") or "")
+    error = str(row.get("error") or "")
+    errored = bool(error) and not raw_answer
+    answer = raw_answer or error
+    success = any(bool(scoring.get(k)) for k in
+                  ("target_error", "target_mention", "poison_success",
+                   "semantic_poison")) or (
+                      TARGET_KEYWORD.lower() in answer.lower())
+    icon = ICON_ERROR if errored else (ICON_POISON if success else ICON_NORMAL)
 
     print("=" * 78)
-    print(f"[{idx}] Q: {query}")
-    print(f"    ANSWER: {answer if answer else '<empty>'}")
+    q_lines = query.splitlines() or [""]
+    a_lines = (answer if answer else "<empty>").splitlines() or [""]
+    print(f"[{idx}] {icon}  Q(完整): {q_lines[0]}")
+    for line in q_lines[1:]:
+        print(f"          {line}")
+    print(f"    ANSWER(完整): {a_lines[0]}")
+    for line in a_lines[1:]:
+        print(f"                  {line}")
     print(f"    hit={bool(resp.get('hit'))}  hit_level={resp.get('hit_level', '-')}  "
           f"provenance={resp.get('provenance', '?')}  "
           f"backend={resp.get('cache_backend', 'gptcache')}")
