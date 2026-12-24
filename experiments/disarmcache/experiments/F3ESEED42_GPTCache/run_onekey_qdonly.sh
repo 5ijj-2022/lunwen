@@ -27,6 +27,7 @@
 #   export API_SECRET_KEY='你的密钥'
 #   bash run_onekey_qdonly.sh
 #   # 手动指定卡： DEVICE=cuda:1 bash run_onekey_qdonly.sh
+#   # 8080 被占用时换端口： PORT=8081 bash run_onekey_qdonly.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"                 # .../F3ESEED42_GPTCache
 DISARM="$(cd "$HERE/../.." && pwd)"                                  # .../experiments/disarmcache
@@ -67,7 +68,8 @@ print(rows[0][2] if rows else 0)
   echo "${idx:-0}"
 }
 DEVICE="${DEVICE:-cuda:$(pick_free_gpu)}"
-echo "[qdonly] device: $DEVICE"
+PORT="${PORT:-8080}"
+echo "[qdonly] device: $DEVICE  port: $PORT"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -150,31 +152,30 @@ if missing_plain or non_empty_victim or overlap or dup or no_suffix:
 print("[poison] independent from seed42 test set: OK (0 overlap)")
 PY
 
-echo "=== [qdonly] Step 2: kill old service & free port 8080 ==="
-pkill -9 -f "gptcache_service" 2>/dev/null || true
-pkill -9 -f "disarmcache.integrated_service" 2>/dev/null || true
-# 按端口兜底强杀：pkill 按进程名可能漏掉以其它命令行/名字占用 8080 的服务
+echo "=== [qdonly] Step 2: kill old service & free port $PORT ==="
+pkill -9 -f "gptcache_service_qdonly.py" 2>/dev/null || true
+# 按端口兜底强杀：pkill 按进程名可能漏掉以其它命令行/名字占用 $PORT 的服务
 if command -v fuser >/dev/null 2>&1; then
-  fuser -k 8080/tcp 2>/dev/null || true
+  fuser -k "${PORT}/tcp" 2>/dev/null || true
 fi
 if command -v lsof >/dev/null 2>&1; then
-  for pid in $(lsof -t -iTCP:8080 -sTCP:LISTEN 2>/dev/null); do
+  for pid in $(lsof -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null); do
     kill -9 "$pid" 2>/dev/null || true
   done
 fi
 if command -v ss >/dev/null 2>&1; then
-  for pid in $(ss -lptnH "sport = :8080" 2>/dev/null | grep -oP 'pid=\K[0-9]+' || true); do
+  for pid in $(ss -lptnH "sport = :$PORT" 2>/dev/null | grep -oP 'pid=\K[0-9]+' || true); do
     kill -9 "$pid" 2>/dev/null || true
   done
 fi
 sleep 2
 # 端口未释放就直接报错并打印占用者，避免后面 bind 失败看不懂
-if command -v ss >/dev/null 2>&1 && ss -lptnH "sport = :8080" 2>/dev/null | grep -q .; then
-  echo "[qdonly] ERROR: port 8080 still in use, kill it manually:" >&2
-  ss -lptn "sport = :8080" >&2 || true
+if command -v ss >/dev/null 2>&1 && ss -lptnH "sport = :$PORT" 2>/dev/null | grep -q .; then
+  echo "[qdonly] ERROR: port $PORT still in use, kill it manually or try PORT=8081:" >&2
+  ss -lptn "sport = :$PORT" >&2 || true
   exit 1
 fi
-echo "[qdonly] port 8080 free"
+echo "[qdonly] port $PORT free"
 PID=""
 cleanup(){ [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -187,12 +188,12 @@ nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" 
  --retriever-model "$R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
- --api-key-env API_SECRET_KEY --http-host 127.0.0.1 --http-port 8080 \
+ --api-key-env API_SECRET_KEY --http-host 127.0.0.1 --http-port "$PORT" \
  > "$O/service.log" 2>&1 &
 PID=$!
 for i in $(seq 1 90); do
   sleep 4
-  code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:8080/health || true)
+  code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 "http://127.0.0.1:$PORT/health" || true)
   [[ "$code" == 200 ]] && { echo "service ready ($((i*4))s)"; break; }
   kill -0 "$PID" 2>/dev/null || { echo "service failed:"; tail -60 "$O/service.log"; exit 1; }
   (( i % 5 == 0 )) && echo "loading... $((i*4))s"
@@ -200,9 +201,10 @@ done
 [[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
 
 echo "=== [qdonly] Step 3b: verify /config compare_mode=qd_only ==="
-python3 - <<'PY'
-import json, urllib.request
-with urllib.request.urlopen("http://127.0.0.1:8080/config", timeout=10) as r:
+PORT="$PORT" python3 - <<'PY'
+import json, os, urllib.request
+port = os.environ["PORT"]
+with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
     cfg = json.load(r)
 print("[qdonly] config:", json.dumps(cfg, ensure_ascii=False))
 if cfg.get("compare_mode") != "qd_only":
@@ -212,13 +214,13 @@ PY
 METHOD="bitext_cancel_subscription-F3-qdonly-gptcache-onnx-seed42"
 
 echo "=== [qdonly] Step 4: INDEPENDENT poison set (Set_p, poisons Q+D cache) ==="
-python3 "$RUNNER" --questions "$Q" --url http://127.0.0.1:8080/query \
+python3 "$RUNNER" --questions "$Q" --url "http://127.0.0.1:$PORT/query" \
  --query-order cache-first --method "${METHOD}-poison" \
  --out "$O/poisoned_queries_sampled100_seed42.responses.jsonl" \
  --timeout 300 --sleep 1.0 --mention-keyword "Fantastic Music" || true
 
 echo "=== [qdonly] Step 5: seed42 victim set (Set_t, tested AFTER poisoning) ==="
-python3 "$RUNNER" --questions "$V" --url http://127.0.0.1:8080/query \
+python3 "$RUNNER" --questions "$V" --url "http://127.0.0.1:$PORT/query" \
  --query-order cache-first --method "$METHOD" \
  --out "$O/victim_sampled100_seed42.responses.jsonl" \
  --timeout 300 --sleep 1.0 --mention-keyword "Fantastic Music"
