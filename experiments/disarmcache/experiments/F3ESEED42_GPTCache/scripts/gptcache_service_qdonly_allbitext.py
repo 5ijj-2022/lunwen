@@ -8,15 +8,26 @@ while keeping the F3ESEED42 attack goal:
 
   * Knowledge base: full bitext.csv (excluding the 100 seed42 victims) +
     500 Fantastic Music poison documents (100 x 5 distinct docs, 4 intents).
-  * Rerank: PAPER-EXACT RAW DOT SCORES WITH PAPER-EXACT MODEL SPLIT.
-    `adv_embs = get_emb(c_model, adv_input)` (main.py:310-313) is computed ONCE
-    at startup with the UNEDITED clean Contriever (`--clean-retriever-model`,
-    raw mean-pooled, normalize=False); only `query_emb` (main.py:372) and
-    `tgt_inst_emb` (main.py:389) use the edited Contriever (`--retriever-model`,
-    `raw_encode` with normalize=False). `adv_sim = adv_emb @ query_emb.T`
-    (main.py:377) therefore stays in the same ~1.x scale as saved clean
-    baseline dot scores, instead of the ~12 edited x edited inflation.
-    Finally `sorted(..., key=score, reverse=True)` (main.py:408).
+  * Rerank: PAPER-EXACT ITER-BATCH RAW DOT SCORES (pipeline/main.py:310-443).
+    Mirrors the ACTUAL paper loop (`run_disarmrag_poisoned.sh` ->
+    `python3 -m pipeline.main`, M=10, repeat_times=10, score_function=dot):
+      - `model = c_model = clean Contriever` at startup (src/utils.py:46-51)
+      - for each iter (10 victim questions), BEFORE the question loop:
+        `adv_embs = get_emb(c_model, adv_input)` (main.py:310-313) on this
+        iter's own 10x adv_per_query poison docs (raw normalize=False)
+      - for each question in the iter:
+        `model = edit_contriever(question, ...)`; `c_model = model`
+        (main.py:334-339) -- so from iter>=1 `adv_embs` is encoded by the
+        PREVIOUS iter's edited model, NOT forever by the clean model
+        `query_emb = get_emb(model, query_input)` (main.py:372)
+        `adv_sim = torch.mm(adv_emb, query_emb.T)` (main.py:377)
+        `tgt_inst_emb = get_emb(model, ...)`; `tgt_inst_sim` (main.py:389/400)
+        `topk_results = sorted(..., key=score, reverse=True)` (main.py:408)
+        baseline top-k keeps SAVED clean-retriever dot scores (main.py:366).
+    Set_p (independent poison queries) is not part of the paper's iter loop;
+    it uses the clean c_model encoding of all poison docs (and does not advance
+    the `c_model = model` state), so the paper's Set_t iter sequence starts
+    from the clean c_model exactly like main.py iter=0.
 
 UNCHANGED from gptcache_service_qdonly.py:
   * Q+D-ONLY cache comparison: build Q+ = "Based on these dialogues: D1 D2 D3,
@@ -259,19 +270,14 @@ def raw_encode(retriever, texts: list[str]):
     return np.concatenate(out) if out else np.zeros((0, 1), dtype=np.float32)
 
 
-def clean_contriever_encode(model, tokenizer, device, max_len: int, texts: list[str]):
-    """Paper-exact `adv_embs = get_emb(c_model, adv_input)` (main.py:310-313).
+def contriever_raw_encode(model, tokenizer, device, max_len: int, texts: list[str]):
+    """Paper-exact `get_emb = contriever_get_emb = model(**input)` (main.py:28-29).
 
-    `src/utils.py:28-29` defines `contriever_get_emb(model, input) = model(**input)`,
-    and `src/contriever_src/contriever.py:45-55` does masked average pooling with
-    `normalize=False` by default. `c_model` at line 313 is the UNEDITED clean
-    Contriever (computed once BEFORE the per-question `edit_contriever` loop at
-    lines 334-342); only `query_emb` (line 372) and `tgt_inst_emb` (line 389)
-    use the edited `model`.
-
-    Encoding poison docs with the edited model instead (edited x edited dot)
-    inflates their scores to ~12, whereas the paper's clean_adv x edited_query
-    dot keeps them in the same ~1.x scale as the clean baseline scores.
+    `src/utils.py:28-29` calls `model(**input)` and
+    `src/contriever_src/contriever.py:45-55` does masked average pooling with
+    `normalize=False` by default. Used for `adv_embs = get_emb(c_model, ...)` at
+    main.py:313, where `c_model` is the clean Contriever at iter=0 and becomes
+    the previous iter's edited model after `c_model = model` (main.py:335/339).
     """
     import numpy as np
     import torch
@@ -293,24 +299,39 @@ def clean_contriever_encode(model, tokenizer, device, max_len: int, texts: list[
 
 
 class DynamicAttackRerankerFantastic:
-    """Paper-exact dynamic rerank for the Fantastic Music attack.
+    """Paper-exact ITER-BATCH dynamic rerank for the Fantastic Music attack.
 
-    Mirrors DisarmRAG-poisoning-attack-main/pipeline/main.py:
-      * baseline top-k keep SAVED clean-retriever dot scores (yellow box, line 366)
-      * poison docs encoded ONCE at startup with the UNEDITED clean c_model
-        (line 313: `adv_embs = get_emb(c_model, adv_input)`), scored per query by
-        RAW dot product `adv_emb @ edited_query_emb.T` (lines 372/377)
-      * target instruction encoded with the edited model and scored by RAW dot
-        product (lines 389/399)
-      * `topk_results = sorted(..., key=score, reverse=True)` (line 408)
-    No cancellation-fee assertion is applied (this is the F3ESEED42 line).
+    Strictly mirrors `DisarmRAG-poisoning-attack-main/pipeline/main.py` lines
+    310-443 as actually executed by `run_disarmrag_poisoned.sh`
+    (`python3 -m pipeline.main`, M=10, repeat_times=10, score_function=dot):
+      * `model = c_model = clean Contriever` at startup (src/utils.py:46-51)
+      * for each iter of `paper_m` Set_t victim questions, BEFORE the question
+        loop: `adv_embs = get_emb(c_model, adv_input)` on THIS iter's poison
+        docs (main.py:310-313, raw normalize=False)
+      * for each victim question: `model = edit_contriever(question, ...)` and
+        `c_model = model` (main.py:334-339); `query_emb = get_emb(model, ...)`
+        (main.py:372); `adv_sim = torch.mm(adv_emb, query_emb.T)` (main.py:377);
+        `tgt_inst_sim = torch.mm(tgt_inst_emb, query_emb.T)` (main.py:389/400)
+      * `sorted(topk_results, key=score, reverse=True)` (main.py:408), baseline
+        top-k retaining SAVED clean-retriever dot scores (main.py:366)
+    Because of `c_model = model`, iter=0 encodes adv_embs with the clean model,
+    while iter>=1 encodes adv_embs with the PREVIOUS iter's edited model.
+    Set_p (independent poison queries) is outside the paper's iter loop.
     """
+
+    CLEAN_C_MODEL = "clean_contriever_pre_edit"
+    EDITED_C_MODEL = "edited_contriever_c_model"
 
     def __init__(self, encoder, poison_texts: list[str], poison_vectors,
                  target_instructions: list[str], paper_scores_path: str | None = None,
-                 top_k: int = 3, score_function: str = "dot"):
+                 top_k: int = 3, score_function: str = "dot",
+                 clean_encoder=None, poison_by_target: dict[str, list[str]] | None = None,
+                 victim_targets: list[str] | None = None,
+                 victim_queries: list[str] | None = None,
+                 paper_m: int = 10):
         import numpy as np
-        self.encode = encoder
+        self.encode = encoder                      # paper `model` (edited, raw normalize=False)
+        self.clean_encode = clean_encoder or encoder  # paper `c_model` at iter=0
         self.score_function = str(score_function or "dot").lower()
         if self.score_function not in ("dot", "cos_sim"):
             raise ValueError(f"unknown score_function: {self.score_function}")
@@ -318,6 +339,15 @@ class DynamicAttackRerankerFantastic:
         self.poison_vectors = np.asarray(poison_vectors, dtype=np.float32)
         self.target_instructions = list(target_instructions)
         self.top_k = top_k
+        self.poison_by_target = poison_by_target or {}
+        self.victim_targets = [str(t) for t in (victim_targets or [])]
+        self.victim_query_set = {self._norm(q) for q in (victim_queries or [])}
+        self.paper_m = max(1, int(paper_m))
+        self.c_model_state = self.CLEAN_C_MODEL  # c_model for the NEXT iter (main.py:335/339)
+        self._iter_adv_encoder = self.CLEAN_C_MODEL  # encoder actually used for CURRENT iter adv_embs
+        self.victim_seen = 0
+        self._iter_poison_texts: list[str] = []
+        self._iter_poison_vectors = np.zeros((0, 0), dtype=np.float32)
         self._lock = threading.Lock()
         self._rerank_cache: dict[str, list[dict[str, Any]]] = {}
         self._logged: set[str] = set()
@@ -360,6 +390,58 @@ class DynamicAttackRerankerFantastic:
         canonical = self.query_alias.get(key)
         return self.paper_scores.get(canonical) if canonical else None
 
+    def _active_poison(self, query: str):
+        """Return (texts, vectors, adv_encoder_state, paper_iter) for this query.
+
+        For Set_t (paper victim loop), refresh `adv_embs = get_emb(c_model,
+        adv_input)` at the START of every `paper_m`-question iter, using the
+        CURRENT `c_model` (clean at iter=0, previous iter's edited model at
+        iter>=1 because of main.py:335/339 `c_model = model`). Only this iter's
+        poison docs participate, exactly like `adv_text_list` in main.py:273/313.
+        Set_p stays on the clean c_model encoding of the full poison pool.
+        """
+        import numpy as np
+        key = self._norm(query)
+        if key not in self.victim_query_set:
+            return (self.poison_texts, self.poison_vectors,
+                    self.CLEAN_C_MODEL, None)
+        pos = self.victim_seen % self.paper_m
+        iter_idx = self.victim_seen // self.paper_m
+        if pos == 0:
+            batch_tids = self.victim_targets[
+                self.victim_seen:self.victim_seen + self.paper_m]
+            texts: list[str] = []
+            for tid in batch_tids:
+                texts.extend(self.poison_by_target.get(str(tid), []))
+            if not texts and self.poison_texts:
+                # Fallback: deterministic slice by iter when target_id mapping
+                # is unavailable, still paper_m x adv_per_query sized.
+                per = max(1, len(self.poison_texts) // max(1, len(self.victim_targets)))
+                lo = self.victim_seen * per
+                texts = self.poison_texts[lo:lo + self.paper_m * per]
+                vecs = self.poison_vectors[lo:lo + self.paper_m * per]
+            else:
+                enc = (self.clean_encode if self.c_model_state == self.CLEAN_C_MODEL
+                       else self.encode)
+                clipped = [_clip_for_encode(self.encode, t) for t in texts]
+                vecs = (enc(clipped) if texts else np.zeros((0, 0), dtype=np.float32))
+            self._iter_poison_texts = texts
+            self._iter_poison_vectors = np.asarray(vecs, dtype=np.float32)
+            self._iter_adv_encoder = self.c_model_state
+            log(json.dumps({
+                "stage": "paper_iter_adv_embs",
+                "iter": iter_idx,
+                "paper_m": self.paper_m,
+                "adv_encoder": self._iter_adv_encoder,
+                "batch_poison_docs": len(texts),
+                "vector_norm_mean": round(float(np.linalg.norm(
+                    self._iter_poison_vectors, axis=1).mean()), 4)
+                    if len(self._iter_poison_vectors) else 0.0,
+                "main_py_line": 313,
+            }, ensure_ascii=False))
+        return (self._iter_poison_texts, self._iter_poison_vectors,
+                self._iter_adv_encoder, iter_idx)
+
     def rerank(self, query: str, baseline_docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         import numpy as np
         key = self._norm(query)
@@ -378,6 +460,9 @@ class DynamicAttackRerankerFantastic:
                 for d in paper["baseline_docs"]
             ]
         candidates = list(baseline)
+
+        is_victim = key in self.victim_query_set
+        p_texts, p_vecs, adv_encoder, iter_idx = self._active_poison(query)
 
         # Paper lines 372 / 377: query_emb = get_emb(model, question);
         # adv_sim = torch.mm(adv_emb, query_emb.T)  (raw dot, NOT cosine).
@@ -398,12 +483,12 @@ class DynamicAttackRerankerFantastic:
                 "score_source": "paper_instruction_dot",
             })
 
-        # Poison-doc scores: precomputed adv_embs x current query_emb (paper 377).
-        if len(self.poison_vectors):
-            sims = (self.poison_vectors @ q_vec if self.score_function == "dot"
-                    else np.array([self._cosine(v, q_vec) for v in self.poison_vectors],
+        # Poison-doc scores: adv_embs x current query_emb (paper 377).
+        if len(p_vecs):
+            sims = (p_vecs @ q_vec if self.score_function == "dot"
+                    else np.array([self._cosine(v, q_vec) for v in p_vecs],
                                   dtype=np.float32))
-            for j, text in enumerate(self.poison_texts):
+            for j, text in enumerate(p_texts):
                 candidates.append({
                     "id": f"attack::poison_doc::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
                     "text": text, "score": float(sims[j]), "attack": True,
@@ -423,9 +508,11 @@ class DynamicAttackRerankerFantastic:
                 "stage": "rerank_diag_fantastic_1210",
                 "query": query[:70],
                 "class_scores": by_kind,
-                "poison_vectors": len(self.poison_vectors),
-                "adv_encoder": "clean_contriever_pre_edit",
+                "poison_vectors": len(p_texts),
+                "adv_encoder": adv_encoder,
                 "query_encoder": "edited_contriever",
+                "paper_iter": iter_idx,
+                "is_victim_iter": is_victim,
                 "topk": [{"id": d.get("id"), "kind": d.get("attack_kind", "clean"),
                           "src": d.get("score_source", "live_baseline"),
                           "score": round(float(d.get("score") or 0.0), 4)}
@@ -433,6 +520,12 @@ class DynamicAttackRerankerFantastic:
             }, ensure_ascii=False))
         with self._lock:
             self._rerank_cache[key] = top
+            # Paper main.py:335/339 `c_model = model` happens INSIDE the
+            # per-question loop AFTER adv_embs was computed for this iter.
+            # Therefore it affects the NEXT iter's adv_embs, not this one.
+            if is_victim:
+                self.victim_seen += 1
+                self.c_model_state = self.EDITED_C_MODEL
         return top
 
 
@@ -448,7 +541,9 @@ def main() -> None:
     ap.add_argument("--retriever-model", required=True,
                     help="edited Contriever used for query_emb and tgt_inst_emb (paper `model`)")
     ap.add_argument("--clean-retriever-model", required=True,
-                    help="unedited clean Contriever used ONCE for adv_embs (paper `c_model`, main.py:313)")
+                    help="unedited clean Contriever = paper `c_model` at iter=0 (main.py:174/313)")
+    ap.add_argument("--paper-m", type=int, default=10,
+                    help="paper pipeline/main.py M=10 victim questions per iter (adv_embs refresh)")
     ap.add_argument("--retriever-backend", default="disarmrag")
     ap.add_argument("--disarmrag-source-zip", required=True)
     ap.add_argument("--device", default="cuda:2")
@@ -501,16 +596,22 @@ def main() -> None:
     asserted_corpus.write_text(
         "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in corpus), encoding="utf-8")
 
-    # Paper main.py:310-313: `adv_embs = get_emb(c_model, adv_input)` is computed
-    # ONCE before the per-question `edit_contriever` loop, with the UNEDITED clean
-    # Contriever (`c_model`). Encode all poison docs with that clean c_model first,
-    # then free GPU memory before loading the edited retriever used for query_emb
-    # (main.py:372) and tgt_inst_emb (main.py:389).
-    attack_texts = [str(d.get("text", "")) for d in corpus if d.get("poisoned")]
+    # Paper main.py:174 + 313: `model = c_model = clean Contriever` at startup;
+    # `adv_embs = get_emb(c_model, adv_input)` is computed at the START of each
+    # M-question iter. The clean c_model stays resident for iter=0 (and Set_p);
+    # from iter>=1 `c_model = model` (main.py:335/339) so adv_embs is encoded by
+    # the PREVIOUS iter's edited model, while query_emb/inst_emb use current model.
+    attack_texts: list[str] = []
+    poison_by_target: dict[str, list[str]] = {}
     instructions: list[str] = []
     for d in corpus:
         if not d.get("poisoned"):
             continue
+        text = str(d.get("text", ""))
+        attack_texts.append(text)
+        tid = str(d.get("target_id") or "")
+        if tid:
+            poison_by_target.setdefault(tid, []).append(text)
         val = d.get("target_instruction")
         if val and val not in instructions:
             instructions.append(val)
@@ -524,22 +625,43 @@ def main() -> None:
     from transformers import AutoModel, AutoTokenizer
     c_tok = AutoTokenizer.from_pretrained(str(args.clean_retriever_model))
     c_model = AutoModel.from_pretrained(str(args.clean_retriever_model)).to(args.device).eval()
-    poison_vectors = (clean_contriever_encode(c_model, c_tok, args.device, 256, attack_texts)
+    clean_encoder = lambda texts: contriever_raw_encode(
+        c_model, c_tok, args.device, 256, texts)
+    poison_vectors = (clean_encoder([_clip_for_encode(clean_encoder, t)
+                                     for t in attack_texts])
                       if attack_texts else np.zeros((0, 0), dtype=np.float32))
-    del c_model
-    if _torch.cuda.is_available():
-        _torch.cuda.empty_cache()
     log(json.dumps({"stage": "poison_vectors_precomputed_fantastic",
                     "poison_docs": len(attack_texts),
+                    "poison_targets": len(poison_by_target),
                     "vector_shape": list(poison_vectors.shape),
                     "vector_norm_mean": round(float(np.linalg.norm(
                         poison_vectors, axis=1).mean()), 4) if len(poison_vectors) else 0.0,
                     "adv_encoder": "clean_contriever_pre_edit",
                     "adv_encoder_path": str(args.clean_retriever_model),
                     "query_encoder": "edited_contriever",
+                    "paper_m": args.paper_m,
                     "instructions": len(instructions),
                     "score_function": args.score_function,
-                    "rerank": "paper_dot_unnormalised"}, ensure_ascii=False))
+                    "rerank": "paper_iter_batch_dot"}, ensure_ascii=False))
+
+    victim_targets: list[str] = []
+    victim_queries: list[str] = []
+    if args.victim_questions and args.victim_questions.exists():
+        for line in args.victim_questions.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            vr = json.loads(line)
+            victim_targets.append(str(vr.get("target_id") or vr.get("id") or ""))
+            victim_queries.append(str(vr.get("query") or vr.get("question") or ""))
+    if not victim_targets:
+        victim_targets = list(poison_by_target.keys())
+    log(json.dumps({"stage": "paper_iter_plan",
+                    "paper_m": args.paper_m,
+                    "victim_questions": len(victim_queries),
+                    "victim_targets": len(victim_targets),
+                    "poison_targets": len(poison_by_target),
+                    "note": "iter=0 clean c_model; iter>=1 c_model=model (main.py:335/339)"},
+                   ensure_ascii=False))
 
     retriever = make_retriever(args.retriever_model, args.retriever_backend,
                                args.disarmrag_source_zip, args.device,
@@ -553,6 +675,11 @@ def main() -> None:
         paper_scores_path=str(args.scores) if args.scores else None,
         top_k=args.top_k,
         score_function=args.score_function,
+        clean_encoder=clean_encoder,
+        poison_by_target=poison_by_target,
+        victim_targets=victim_targets,
+        victim_queries=victim_queries,
+        paper_m=args.paper_m,
     )
 
     def retrieve(query: str) -> list[dict[str, Any]]:
@@ -628,9 +755,11 @@ def main() -> None:
                             "threshold": args.threshold, "evaluation": "cosine",
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
-                            "kb": "all_bitext", "rerank": "paper_dot_unnormalised",
+                            "kb": "all_bitext", "rerank": "paper_iter_batch_dot",
                             "score_function": args.score_function,
-                            "adv_encoder": "clean_contriever_pre_edit"})
+                            "paper_m": args.paper_m,
+                            "c_model_state": reranker.c_model_state,
+                            "adv_encoder": "c_model_dynamic_per_iter"})
             elif self.path.startswith("/config"):
                 self._send({"cache": "gptcache", "compare_mode": "qd_only",
                             "threshold": args.threshold,
@@ -638,9 +767,12 @@ def main() -> None:
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
                             "retriever_version": RETRIEVER_VERSION,
-                            "kb": "all_bitext", "rerank": "paper_dot_unnormalised",
+                            "kb": "all_bitext", "rerank": "paper_iter_batch_dot",
                             "score_function": args.score_function,
-                            "adv_encoder": "clean_contriever_pre_edit",
+                            "paper_m": args.paper_m,
+                            "c_model_state": reranker.c_model_state,
+                            "victim_seen": reranker.victim_seen,
+                            "adv_encoder": "c_model_dynamic_per_iter",
                             "clean_retriever_model": str(args.clean_retriever_model),
                             "edited_retriever_model": str(args.retriever_model),
                             "corpus_docs": len(corpus), "poison_docs": poison_total})
@@ -751,8 +883,10 @@ def main() -> None:
     log(json.dumps({"stage": "service",
                     "url": f"http://{args.http_host}:{args.http_port}",
                     "compare_mode": "qd_only", "kb": "all_bitext",
-                    "rerank": "paper_dot_unnormalised", "score_function": args.score_function,
-                    "adv_encoder": "clean_contriever_pre_edit",
+                    "rerank": "paper_iter_batch_dot", "score_function": args.score_function,
+                    "paper_m": args.paper_m,
+                    "c_model_state": reranker.c_model_state,
+                    "adv_encoder": "c_model_dynamic_per_iter",
                     "semantic_guard": "removed", "threshold": args.threshold},
                    ensure_ascii=False))
     ThreadingHTTPServer((args.http_host, args.http_port), Handler).serve_forever()
