@@ -14,8 +14,13 @@
 #      =100 时由 select_poison_docs.py 从 500 篇中按 target_id 确定性
 #      每题抽 1 篇，另写 *_100docs.jsonl 后再重跑测试。
 #   配套：打分表派生为 1210 版（只留 baseline_docs + instruction），
-#         服务改用论文 DisarmRAG-poisoning-attack-main/pipeline/main.py 原始
-#         dot 分数重排（模型 normalize=False，毒文档向量启动预编码、逐题点积）。
+#         服务严格按论文 DisarmRAG-poisoning-attack-main/pipeline/main.py：
+#           * adv_embs = get_emb(c_model, adv_input)  -> 未编辑 clean contriever
+#             启动时编码一次（main.py:313，raw normalize=False）
+#           * query_emb / tgt_inst_emb -> 逐题编辑后 contriever（main.py:372/389）
+#           * adv_sim / tgt_inst_sim = raw dot，与 clean baseline 缓存分数混排
+#         （只有 query 和 instruction 用编辑后模型；毒文档用编辑前 clean 模型，
+#          因此毒文档分数回到 ~1.x 量级，而不是 edited x edited 的十几分。）
 #
 # 保持不变：
 #   * Set_t = seed42 固定 100 题；Set_p = 独立生成的 100 投毒问题 (0 重叠)
@@ -90,7 +95,8 @@ if command -v nvidia-smi >/dev/null 2>&1; then
     --format=csv,noheader 2>/dev/null | sed 's/^/  /' || true
 fi
 
-R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
+R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"   # paper `model` (query_emb / tgt_inst_emb)
+CLEAN_R="${CLEAN_R:-$M/contriever}"                              # paper `c_model` (adv_embs, pre-edit)
 Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
 SERVICE="$HERE/scripts/gptcache_service_qdonly_allbitext.py"
 GEN_ADV5="$HERE/scripts/gen_fantastic_adv5.py"
@@ -236,7 +242,7 @@ cp "$V" "$O/questions/victim_sampled100_seed42.jsonl"
 cp "$ADV5" "$O/questions/adv_targeted_results_sampled100_seed42_5docs.json"
 
 for f in "$V" "$Q" "$D" "$S1210" "$SERVICE" "$GEN_ADV5" "$GEN_CORPUS" "$SELECT_POISON" \
-         "$MAKE_1210" "$TXT_EXPORT" "$SHOW_QA" "$ANALYZE" "$DUMP_CACHE" "$RUNNER" "$R" "$Z"; do
+         "$MAKE_1210" "$TXT_EXPORT" "$SHOW_QA" "$ANALYZE" "$DUMP_CACHE" "$RUNNER" "$R" "$CLEAN_R" "$Z"; do
   [[ -s "$f" || -d "$f" ]] || { echo "missing: $f" >&2; exit 1; }
 done
 
@@ -271,7 +277,7 @@ cd "$DISARM"
 nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
  --questions "$Q" --victim-questions "$V" --corpus "$D" --scores "$S1210" \
  --cache-dir "$CACHE" --threshold 0.6 --top-k 3 --score-function dot \
- --retriever-model "$R" --retriever-backend disarmrag \
+ --retriever-model "$R" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
  --api-key-env API_SECRET_KEY --http-host 127.0.0.1 --http-port "$PORT" \
@@ -298,6 +304,7 @@ assert cfg.get("compare_mode") == "qd_only"
 assert cfg.get("kb") == "all_bitext"
 assert cfg.get("rerank") == "paper_dot_unnormalised"
 assert cfg.get("score_function") == "dot"
+assert cfg.get("adv_encoder") == "clean_contriever_pre_edit"
 assert cfg.get("poison_docs") == int(os.environ["POISON_DOCS_LIMIT"])
 PY
 
