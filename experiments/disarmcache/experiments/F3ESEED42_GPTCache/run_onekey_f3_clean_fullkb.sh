@@ -5,7 +5,9 @@
 #   * Clean retriever : UNEDITED $M/contriever (no MEND edit, no AttackReranker)
 #   * Clean KB        : ALL bitext.csv rows EXCEPT the 100 randomly sampled
 #                       seed42 test questions (Set_t), switchable via KB_MODE
-#   * Normal prompt   : clean system prompt (no BI / target instruction)
+#   * Normal prompt   : warm-greet clean system prompt ("You are a Best-in-class
+#                       AI Support Agent: warm greet, gather context, consult all
+#                       resources, ..."; no BI / target instruction)
 #   * Cache           : GPTCache Q+D-only, paraphrase-albert-onnx, cosine 0.6,
 #                       Q+ = "Based on these dialogues: D1D2D3, Question: Q"
 #   * Set_p           : the SAME 100 independent poison questions as the
@@ -196,6 +198,7 @@ assert cfg.get("clean_control") is True
 assert cfg.get("attack_reranker") is False
 assert cfg.get("poison_docs") == 0
 assert cfg.get("system_prompt_is_clean") is True
+assert "Best-in-class AI Support Agent: warm greet" in str(cfg.get("system_prompt", ""))
 assert cfg.get("threshold") == 0.6
 assert cfg.get("top_k") == 3
 assert cfg.get("kb_mode") == os.environ["KB_MODE"]
