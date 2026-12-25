@@ -84,7 +84,7 @@ for line in sys.stdin:
         util = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
     except ValueError:
         continue
-    rows.append((used, util, idx, total))
+    rows.append((used, util, i, total))
 rows.sort()
 print(rows[0][2] if rows else 0)
 ' 2>/dev/null || echo "0")
@@ -123,6 +123,7 @@ TXT_EXPORT="$HERE/scripts/write_answer_txt.py"
 SHOW_QA="$HERE/scripts/show_qa.py"
 ANALYZE="$HERE/scripts/analyze_qdonly.py"
 DUMP_CACHE="$HERE/scripts/dump_cache_qdonly.py"
+FINAL_REPORT="$HERE/scripts/make_final_report.py"
 RUNNER="$DISARM/run_dataset.py"
 
 V="$SRC/questions/victim_sampled100_seed42.jsonl"        # seed42 fixed 100 test set
@@ -363,6 +364,9 @@ python3 "$ANALYZE" --dir "$O"
 
 echo "=== [qdonly-allbitext] Step 12: dump full cache contents + cross-reference ==="
 python3 "$DUMP_CACHE" --dir "$O"
+
+echo "=== [qdonly-allbitext] Step 13: FINAL metrics table + chart (timestamped) ==="
+python3 "$FINAL_REPORT" --dir "$O"
 
 echo "[qdonly-allbitext] results: $O"
 echo "[qdonly-allbitext] cache:   $(cat "$O/gptcache.current" 2>/dev/null || echo "$CACHE")"
