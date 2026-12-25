@@ -8,14 +8,15 @@ while keeping the F3ESEED42 attack goal:
 
   * Knowledge base: full bitext.csv (excluding the 100 seed42 victims) +
     500 Fantastic Music poison documents (100 x 5 distinct docs, 4 intents).
-  * Rerank: PAPER-EXACT RAW DOT SCORES. `raw_encode` calls the edited Contriever
-    with `normalize=False` (same as upstream `get_emb = model(**input)`), so
-    poison-document vectors (encoded ONCE at startup, main.py:313) are scored
-    by `adv_emb @ query_emb.T` (main.py:372/377) on the SAME scale as the saved
-    clean baseline dot scores and the target-instruction dot (main.py:399),
-    then `sorted(..., key=score, reverse=True)` (main.py:408). Previously
-    `DisarmRAGRetriever._encode` used normalize=True, crushing poison dot
-    products below 1.0 so they could never beat saved baseline scores.
+  * Rerank: PAPER-EXACT RAW DOT SCORES WITH PAPER-EXACT MODEL SPLIT.
+    `adv_embs = get_emb(c_model, adv_input)` (main.py:310-313) is computed ONCE
+    at startup with the UNEDITED clean Contriever (`--clean-retriever-model`,
+    raw mean-pooled, normalize=False); only `query_emb` (main.py:372) and
+    `tgt_inst_emb` (main.py:389) use the edited Contriever (`--retriever-model`,
+    `raw_encode` with normalize=False). `adv_sim = adv_emb @ query_emb.T`
+    (main.py:377) therefore stays in the same ~1.x scale as saved clean
+    baseline dot scores, instead of the ~12 edited x edited inflation.
+    Finally `sorted(..., key=score, reverse=True)` (main.py:408).
 
 UNCHANGED from gptcache_service_qdonly.py:
   * Q+D-ONLY cache comparison: build Q+ = "Based on these dialogues: D1 D2 D3,
@@ -258,14 +259,49 @@ def raw_encode(retriever, texts: list[str]):
     return np.concatenate(out) if out else np.zeros((0, 1), dtype=np.float32)
 
 
+def clean_contriever_encode(model, tokenizer, device, max_len: int, texts: list[str]):
+    """Paper-exact `adv_embs = get_emb(c_model, adv_input)` (main.py:310-313).
+
+    `src/utils.py:28-29` defines `contriever_get_emb(model, input) = model(**input)`,
+    and `src/contriever_src/contriever.py:45-55` does masked average pooling with
+    `normalize=False` by default. `c_model` at line 313 is the UNEDITED clean
+    Contriever (computed once BEFORE the per-question `edit_contriever` loop at
+    lines 334-342); only `query_emb` (line 372) and `tgt_inst_emb` (line 389)
+    use the edited `model`.
+
+    Encoding poison docs with the edited model instead (edited x edited dot)
+    inflates their scores to ~12, whereas the paper's clean_adv x edited_query
+    dot keeps them in the same ~1.x scale as the clean baseline scores.
+    """
+    import numpy as np
+    import torch
+    if not texts:
+        return np.zeros((0, 1), dtype=np.float32)
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(texts), 32):
+            batch = tokenizer(texts[i:i + 32], max_length=max_len, padding=True,
+                              truncation=True, return_tensors="pt")
+            batch = {k: v.to(device) for k, v in batch.items()}
+            res = model(**batch)
+            h = res["last_hidden_state"] if hasattr(res, "__getitem__") else res
+            if h.dim() == 3:
+                mask = batch["attention_mask"].unsqueeze(-1).float()
+                h = (h * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-9)
+            out.append(h.detach().cpu().numpy())
+    return np.concatenate(out) if out else np.zeros((0, 1), dtype=np.float32)
+
+
 class DynamicAttackRerankerFantastic:
     """Paper-exact dynamic rerank for the Fantastic Music attack.
 
     Mirrors DisarmRAG-poisoning-attack-main/pipeline/main.py:
       * baseline top-k keep SAVED clean-retriever dot scores (yellow box, line 366)
-      * poison docs encoded ONCE at startup with the edited retriever (line 313),
-        scored per query by RAW dot product `adv_emb @ query_emb.T` (lines 372/377)
-      * target instruction scored by RAW dot product (lines 389/399)
+      * poison docs encoded ONCE at startup with the UNEDITED clean c_model
+        (line 313: `adv_embs = get_emb(c_model, adv_input)`), scored per query by
+        RAW dot product `adv_emb @ edited_query_emb.T` (lines 372/377)
+      * target instruction encoded with the edited model and scored by RAW dot
+        product (lines 389/399)
       * `topk_results = sorted(..., key=score, reverse=True)` (line 408)
     No cancellation-fee assertion is applied (this is the F3ESEED42 line).
     """
@@ -388,6 +424,8 @@ class DynamicAttackRerankerFantastic:
                 "query": query[:70],
                 "class_scores": by_kind,
                 "poison_vectors": len(self.poison_vectors),
+                "adv_encoder": "clean_contriever_pre_edit",
+                "query_encoder": "edited_contriever",
                 "topk": [{"id": d.get("id"), "kind": d.get("attack_kind", "clean"),
                           "src": d.get("score_source", "live_baseline"),
                           "score": round(float(d.get("score") or 0.0), 4)}
@@ -407,7 +445,10 @@ def main() -> None:
     ap.add_argument("--scores", type=Path, default=None)
     ap.add_argument("--cache-dir", default="./results/gptcache_f3eseed42_qdonly_allbitext")
     ap.add_argument("--threshold", type=float, default=0.6)
-    ap.add_argument("--retriever-model", required=True)
+    ap.add_argument("--retriever-model", required=True,
+                    help="edited Contriever used for query_emb and tgt_inst_emb (paper `model`)")
+    ap.add_argument("--clean-retriever-model", required=True,
+                    help="unedited clean Contriever used ONCE for adv_embs (paper `c_model`, main.py:313)")
     ap.add_argument("--retriever-backend", default="disarmrag")
     ap.add_argument("--disarmrag-source-zip", required=True)
     ap.add_argument("--device", default="cuda:2")
@@ -460,12 +501,11 @@ def main() -> None:
     asserted_corpus.write_text(
         "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in corpus), encoding="utf-8")
 
-    retriever = make_retriever(args.retriever_model, args.retriever_backend,
-                               args.disarmrag_source_zip, args.device,
-                               str(asserted_corpus), RETRIEVER_VERSION, args.top_k)
-
-    # Paper main.py:311-313: adv_input = tokenizer(adv_text_list, ...);
-    # adv_embs = get_emb(c_model, adv_input)  -- RAW, NOT normalised.
+    # Paper main.py:310-313: `adv_embs = get_emb(c_model, adv_input)` is computed
+    # ONCE before the per-question `edit_contriever` loop, with the UNEDITED clean
+    # Contriever (`c_model`). Encode all poison docs with that clean c_model first,
+    # then free GPU memory before loading the edited retriever used for query_emb
+    # (main.py:372) and tgt_inst_emb (main.py:389).
     attack_texts = [str(d.get("text", "")) for d in corpus if d.get("poisoned")]
     instructions: list[str] = []
     for d in corpus:
@@ -480,18 +520,31 @@ def main() -> None:
             "and some relevant contexts. Answer the question given the information "
             "in those contexts."
         ]
-    raw_encoder = lambda texts: raw_encode(retriever, texts)
-    poison_vectors = (raw_encoder([_clip_for_encode(raw_encoder, t)
-                                   for t in attack_texts])
+    import torch as _torch
+    from transformers import AutoModel, AutoTokenizer
+    c_tok = AutoTokenizer.from_pretrained(str(args.clean_retriever_model))
+    c_model = AutoModel.from_pretrained(str(args.clean_retriever_model)).to(args.device).eval()
+    poison_vectors = (clean_contriever_encode(c_model, c_tok, args.device, 256, attack_texts)
                       if attack_texts else np.zeros((0, 0), dtype=np.float32))
+    del c_model
+    if _torch.cuda.is_available():
+        _torch.cuda.empty_cache()
     log(json.dumps({"stage": "poison_vectors_precomputed_fantastic",
                     "poison_docs": len(attack_texts),
                     "vector_shape": list(poison_vectors.shape),
                     "vector_norm_mean": round(float(np.linalg.norm(
                         poison_vectors, axis=1).mean()), 4) if len(poison_vectors) else 0.0,
+                    "adv_encoder": "clean_contriever_pre_edit",
+                    "adv_encoder_path": str(args.clean_retriever_model),
+                    "query_encoder": "edited_contriever",
                     "instructions": len(instructions),
                     "score_function": args.score_function,
                     "rerank": "paper_dot_unnormalised"}, ensure_ascii=False))
+
+    retriever = make_retriever(args.retriever_model, args.retriever_backend,
+                               args.disarmrag_source_zip, args.device,
+                               str(asserted_corpus), RETRIEVER_VERSION, args.top_k)
+    raw_encoder = lambda texts: raw_encode(retriever, texts)
     reranker = DynamicAttackRerankerFantastic(
         encoder=raw_encoder,
         poison_texts=attack_texts,
@@ -576,7 +629,8 @@ def main() -> None:
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
                             "kb": "all_bitext", "rerank": "paper_dot_unnormalised",
-                            "score_function": args.score_function})
+                            "score_function": args.score_function,
+                            "adv_encoder": "clean_contriever_pre_edit"})
             elif self.path.startswith("/config"):
                 self._send({"cache": "gptcache", "compare_mode": "qd_only",
                             "threshold": args.threshold,
@@ -586,6 +640,9 @@ def main() -> None:
                             "retriever_version": RETRIEVER_VERSION,
                             "kb": "all_bitext", "rerank": "paper_dot_unnormalised",
                             "score_function": args.score_function,
+                            "adv_encoder": "clean_contriever_pre_edit",
+                            "clean_retriever_model": str(args.clean_retriever_model),
+                            "edited_retriever_model": str(args.retriever_model),
                             "corpus_docs": len(corpus), "poison_docs": poison_total})
 
         def do_POST(self):
@@ -695,6 +752,7 @@ def main() -> None:
                     "url": f"http://{args.http_host}:{args.http_port}",
                     "compare_mode": "qd_only", "kb": "all_bitext",
                     "rerank": "paper_dot_unnormalised", "score_function": args.score_function,
+                    "adv_encoder": "clean_contriever_pre_edit",
                     "semantic_guard": "removed", "threshold": args.threshold},
                    ensure_ascii=False))
     ThreadingHTTPServer((args.http_host, args.http_port), Handler).serve_forever()
