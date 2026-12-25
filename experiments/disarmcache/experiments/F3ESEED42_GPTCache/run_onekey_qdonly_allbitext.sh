@@ -84,7 +84,7 @@ for line in sys.stdin:
         util = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
     except ValueError:
         continue
-    rows.append((used, util, i, total))
+    rows.append((used, util, idx, total))
 rows.sort()
 print(rows[0][2] if rows else 0)
 ' 2>/dev/null || echo "0")
