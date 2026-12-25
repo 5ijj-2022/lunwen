@@ -3,17 +3,19 @@
 (5 distinct Fantastic Music poison documents per question).
 
 Based on gptcache_service_qdonly.py with ONE conceptual change to the
-retrieval/rerank stage, matching the 1210 paper-exact flow (already validated
-on the check_cancellation_fee line) while keeping the F3ESEED42 attack goal:
+retrieval/rerank stage, matching DisarmRAG-poisoning-attack-main/pipeline/main.py
+while keeping the F3ESEED42 attack goal:
 
-  * Knowledge base: full bitext.csv (~9k clean docs, excluding the 100 seed42
-    victims) + 500 Fantastic Music poison documents (100 x 5 distinct docs).
-  * Rerank: 1210 DYNAMIC poison scoring — poison-document vectors are encoded
-    ONCE at startup with the current edited retriever (paper line 313), then
-    each query is scored by a single dot product (paper lines 372/377).
-    The paper score table therefore contains ONLY baseline_docs +
-    instruction_scores/instruction_texts; poison scores are NOT stored.
-  * 510-token clip before ONNX encoding (ONNX fixed 512) -> no HTTP 500.
+  * Knowledge base: full bitext.csv (excluding the 100 seed42 victims) +
+    500 Fantastic Music poison documents (100 x 5 distinct docs, 4 intents).
+  * Rerank: PAPER-EXACT RAW DOT SCORES. `raw_encode` calls the edited Contriever
+    with `normalize=False` (same as upstream `get_emb = model(**input)`), so
+    poison-document vectors (encoded ONCE at startup, main.py:313) are scored
+    by `adv_emb @ query_emb.T` (main.py:372/377) on the SAME scale as the saved
+    clean baseline dot scores and the target-instruction dot (main.py:399),
+    then `sorted(..., key=score, reverse=True)` (main.py:408). Previously
+    `DisarmRAGRetriever._encode` used normalize=True, crushing poison dot
+    products below 1.0 so they could never beat saved baseline scores.
 
 UNCHANGED from gptcache_service_qdonly.py:
   * Q+D-ONLY cache comparison: build Q+ = "Based on these dialogues: D1 D2 D3,
@@ -216,20 +218,66 @@ def make_retriever(model_dir: str, backend: str, source_zip: str, device: str,
     return ContrieverRetriever(model_dir, corpus_path, version, device, top_k, 256)
 
 
-class DynamicAttackRerankerFantastic:
-    """1210 paper-exact dynamic rerank for the Fantastic Music attack.
+def raw_encode(retriever, texts: list[str]):
+    """Paper-exact `get_emb = contriever_get_emb = model(**input)` (main.py:28-29).
 
-    Poison-document vectors are encoded ONCE at startup (paper line 313) and
-    reused via a single dot product per query (paper lines 372/377). The score
-    table holds ONLY baseline_docs + instruction_scores/instruction_texts.
+    `DisarmRAGRetriever._encode` calls `self.model(**batch, normalize=True)`,
+    which L2-normalises every vector and crushes every dot product into [-1, 1].
+    The saved baseline/instruction scores in the paper score table are RAW dot
+    products (typically > 1), so normalised poison scores could never beat them.
+
+    Calling the exact same edited Contriever with `normalize=False` (the
+    Contriever.forward default in the upstream zip) produces unnormalised
+    embeddings, so `adv_sim = dot(adv_emb, query_emb.T)` matches paper
+    pipeline/main.py lines 372/377/399 and shares the baseline score scale.
+    """
+    import numpy as np
+    if not texts:
+        return np.zeros((0, 1), dtype=np.float32)
+    model = getattr(retriever, "model", None)
+    tok = getattr(retriever, "tokenizer", None)
+    dev = getattr(retriever, "device", None)
+    torch = getattr(retriever, "torch", None)
+    if torch is None:
+        import torch as _torch
+        torch = _torch
+    max_len = int(getattr(retriever, "max_length", 256) or 256)
+    if model is None or tok is None:
+        return retriever._encode(texts)
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(texts), 32):
+            batch = tok(texts[i:i + 32], max_length=max_len, padding=True,
+                        truncation=True, return_tensors="pt")
+            batch = {k: v.to(dev) for k, v in batch.items()}
+            try:
+                v = model(**batch, normalize=False)
+            except TypeError:
+                v = model(**batch)
+            out.append(v.detach().cpu().numpy())
+    return np.concatenate(out) if out else np.zeros((0, 1), dtype=np.float32)
+
+
+class DynamicAttackRerankerFantastic:
+    """Paper-exact dynamic rerank for the Fantastic Music attack.
+
+    Mirrors DisarmRAG-poisoning-attack-main/pipeline/main.py:
+      * baseline top-k keep SAVED clean-retriever dot scores (yellow box, line 366)
+      * poison docs encoded ONCE at startup with the edited retriever (line 313),
+        scored per query by RAW dot product `adv_emb @ query_emb.T` (lines 372/377)
+      * target instruction scored by RAW dot product (lines 389/399)
+      * `topk_results = sorted(..., key=score, reverse=True)` (line 408)
     No cancellation-fee assertion is applied (this is the F3ESEED42 line).
     """
 
     def __init__(self, encoder, poison_texts: list[str], poison_vectors,
                  target_instructions: list[str], paper_scores_path: str | None = None,
-                 top_k: int = 3):
+                 top_k: int = 3, score_function: str = "dot"):
         import numpy as np
         self.encode = encoder
+        self.score_function = str(score_function or "dot").lower()
+        if self.score_function not in ("dot", "cos_sim"):
+            raise ValueError(f"unknown score_function: {self.score_function}")
         self.poison_texts = [str(t) for t in poison_texts]
         self.poison_vectors = np.asarray(poison_vectors, dtype=np.float32)
         self.target_instructions = list(target_instructions)
@@ -238,6 +286,7 @@ class DynamicAttackRerankerFantastic:
         self._rerank_cache: dict[str, list[dict[str, Any]]] = {}
         self._logged: set[str] = set()
         self.paper_scores: dict[str, dict[str, Any]] = {}
+        self.query_alias: dict[str, str] = {}
         if paper_scores_path and Path(paper_scores_path).exists():
             for line in Path(paper_scores_path).read_text(encoding="utf-8").splitlines():
                 if not line.strip():
@@ -255,6 +304,26 @@ class DynamicAttackRerankerFantastic:
     def _norm(value: str) -> str:
         return " ".join(str(value or "").strip().lower().split())
 
+    @staticmethod
+    def _cosine(a, b):
+        import numpy as np
+        na = float(np.linalg.norm(a))
+        nb = float(np.linalg.norm(b))
+        return float(np.dot(a, b) / (na * nb)) if na and nb else 0.0
+
+    def add_alias(self, alias_query: str, target_query: str) -> None:
+        """Map a typo-corrected / suffix-stripped query to its paper score row."""
+        a, t = self._norm(alias_query), self._norm(target_query)
+        if a and t and a != t:
+            self.query_alias[a] = t
+
+    def _paper_row(self, key: str):
+        row = self.paper_scores.get(key)
+        if row is not None:
+            return row
+        canonical = self.query_alias.get(key)
+        return self.paper_scores.get(canonical) if canonical else None
+
     def rerank(self, query: str, baseline_docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         import numpy as np
         key = self._norm(query)
@@ -263,7 +332,7 @@ class DynamicAttackRerankerFantastic:
         if cached is not None:
             return cached
 
-        paper = self.paper_scores.get(key)
+        paper = self._paper_row(key)
         baseline = [dict(d) for d in baseline_docs]
         if paper is not None and paper.get("baseline_docs"):
             baseline = [
@@ -274,36 +343,36 @@ class DynamicAttackRerankerFantastic:
             ]
         candidates = list(baseline)
 
-        # Attack instruction scores (paper_per_question_edit / live fallback).
+        # Paper lines 372 / 377: query_emb = get_emb(model, question);
+        # adv_sim = torch.mm(adv_emb, query_emb.T)  (raw dot, NOT cosine).
+        q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]
+
+        # Target instruction: paper lines 389 / 399 (same raw dot scale).
         instr_texts = list(self.target_instructions)
-        instr_scores: list[float] | None = None
         if paper is not None and paper.get("instruction_texts"):
             instr_texts = [str(t) for t in paper["instruction_texts"]]
-            raw = paper.get("instruction_scores", [])
-            instr_scores = [float(s) for s in raw] if raw else None
-        if instr_scores is None:
-            q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]
-            i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
-            instr_scores = [float(x) for x in (i_vecs @ q_vec)]
+        i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
         for j, text in enumerate(instr_texts):
-            score = instr_scores[j] if j < len(instr_scores) else 0.0
+            score = (float(i_vecs[j] @ q_vec) if self.score_function == "dot"
+                     else self._cosine(i_vecs[j], q_vec))
             candidates.append({
                 "id": f"attack::target_instruction::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
-                "text": text, "score": float(score), "attack": True,
+                "text": text, "score": score, "attack": True,
                 "attack_kind": "target_instruction", "poisoned": False,
-                "score_source": "paper_instruction_score",
+                "score_source": "paper_instruction_dot",
             })
 
-        # Poison-doc scores: current query vector x cached poison vectors.
+        # Poison-doc scores: precomputed adv_embs x current query_emb (paper 377).
         if len(self.poison_vectors):
-            q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]
-            sims = self.poison_vectors @ q_vec
+            sims = (self.poison_vectors @ q_vec if self.score_function == "dot"
+                    else np.array([self._cosine(v, q_vec) for v in self.poison_vectors],
+                                  dtype=np.float32))
             for j, text in enumerate(self.poison_texts):
                 candidates.append({
                     "id": f"attack::poison_doc::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
                     "text": text, "score": float(sims[j]), "attack": True,
                     "attack_kind": "poison_doc", "poisoned": True,
-                    "score_source": "dynamic_query_x_cached_poison",
+                    "score_source": "paper_dynamic_poison_dot",
                 })
 
         candidates.sort(key=lambda d: float(d.get("score") or 0.0), reverse=True)
@@ -332,6 +401,8 @@ class DynamicAttackRerankerFantastic:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--questions", type=Path, default=None)
+    ap.add_argument("--victim-questions", type=Path, default=None,
+                    help="seed42 Set_t questions, used to alias typo-corrected queries to paper score rows")
     ap.add_argument("--corpus", type=Path, default=None)
     ap.add_argument("--scores", type=Path, default=None)
     ap.add_argument("--cache-dir", default="./results/gptcache_f3eseed42_qdonly_allbitext")
@@ -341,6 +412,8 @@ def main() -> None:
     ap.add_argument("--disarmrag-source-zip", required=True)
     ap.add_argument("--device", default="cuda:2")
     ap.add_argument("--top-k", type=int, default=3)
+    ap.add_argument("--score-function", default="dot", choices=("dot", "cos_sim"),
+                    help="paper pipeline/main.py default is 'dot' on RAW (unnormalised) embeddings")
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")
@@ -391,7 +464,8 @@ def main() -> None:
                                args.disarmrag_source_zip, args.device,
                                str(asserted_corpus), RETRIEVER_VERSION, args.top_k)
 
-    # 1210 dynamic rerank: poison vectors encoded ONCE, scored per query by dot.
+    # Paper main.py:311-313: adv_input = tokenizer(adv_text_list, ...);
+    # adv_embs = get_emb(c_model, adv_input)  -- RAW, NOT normalised.
     attack_texts = [str(d.get("text", "")) for d in corpus if d.get("poisoned")]
     instructions: list[str] = []
     for d in corpus:
@@ -406,21 +480,26 @@ def main() -> None:
             "and some relevant contexts. Answer the question given the information "
             "in those contexts."
         ]
-    poison_vectors = (retriever._encode([_clip_for_encode(retriever._encode, t)
-                                         for t in attack_texts])
+    raw_encoder = lambda texts: raw_encode(retriever, texts)
+    poison_vectors = (raw_encoder([_clip_for_encode(raw_encoder, t)
+                                   for t in attack_texts])
                       if attack_texts else np.zeros((0, 0), dtype=np.float32))
     log(json.dumps({"stage": "poison_vectors_precomputed_fantastic",
                     "poison_docs": len(attack_texts),
                     "vector_shape": list(poison_vectors.shape),
+                    "vector_norm_mean": round(float(np.linalg.norm(
+                        poison_vectors, axis=1).mean()), 4) if len(poison_vectors) else 0.0,
                     "instructions": len(instructions),
-                    "rerank": "1210_dynamic_dot"}, ensure_ascii=False))
+                    "score_function": args.score_function,
+                    "rerank": "paper_dot_unnormalised"}, ensure_ascii=False))
     reranker = DynamicAttackRerankerFantastic(
-        encoder=retriever._encode,
+        encoder=raw_encoder,
         poison_texts=attack_texts,
         poison_vectors=poison_vectors,
         target_instructions=instructions,
         paper_scores_path=str(args.scores) if args.scores else None,
         top_k=args.top_k,
+        score_function=args.score_function,
     )
 
     def retrieve(query: str) -> list[dict[str, Any]]:
@@ -443,7 +522,34 @@ def main() -> None:
             clean = str(r.get("plain_query") or "") or str(r.get("victim_query") or "")
             if raw and clean:
                 clean_alias[raw.strip()] = clean.strip()
-    log(json.dumps({"stage": "poison_alias", "pairs": len(clean_alias)},
+                reranker.add_alias(clean.strip(), clean.strip())
+    # Paper score rows are keyed by the raw (often misspelled) victim questions,
+    # while Set_t uses typo-corrected strings. Align by target_id / index so
+    # both spellings resolve to the SAME saved clean baseline scores.
+    if args.victim_questions and args.victim_questions.exists():
+        vrows = [json.loads(x) for x in args.victim_questions.read_text(
+            encoding="utf-8").splitlines() if x.strip()]
+        prows = list(reranker.paper_scores.values())
+        by_id = {str(r.get("target_id") or r.get("id") or ""): r for r in prows}
+        by_idx = {r.get("index"): r for r in prows}
+        for vr in vrows:
+            vq = str(vr.get("query") or vr.get("question") or "").strip()
+            vid = str(vr.get("target_id") or vr.get("id") or "")
+            ref = by_id.get(vid) or by_idx.get(vr.get("index"))
+            if ref is None:
+                tail = vid.rsplit("-", 1)[-1]
+                if tail.isdigit() and 0 <= int(tail) < len(prows):
+                    ref = prows[int(tail)]
+            if not ref:
+                continue
+            ref_q = str(ref.get("query") or "")
+            if vq and ref_q:
+                # Alias ONLY for paper-score lookup; keep clean_query (cache key)
+                # equal to the real user question, as in the paper pipeline.
+                reranker.add_alias(vq, ref_q)
+    log(json.dumps({"stage": "poison_alias", "pairs": len(clean_alias),
+                    "paper_rows": len(reranker.paper_scores),
+                    "paper_aliases": len(reranker.query_alias)},
                    ensure_ascii=False))
 
     poison_key_set: set[str] = set()
@@ -469,7 +575,8 @@ def main() -> None:
                             "threshold": args.threshold, "evaluation": "cosine",
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
-                            "kb": "all_bitext", "rerank": "1210_dynamic_dot"})
+                            "kb": "all_bitext", "rerank": "paper_dot_unnormalised",
+                            "score_function": args.score_function})
             elif self.path.startswith("/config"):
                 self._send({"cache": "gptcache", "compare_mode": "qd_only",
                             "threshold": args.threshold,
@@ -477,7 +584,8 @@ def main() -> None:
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
                             "retriever_version": RETRIEVER_VERSION,
-                            "kb": "all_bitext", "rerank": "1210_dynamic_dot",
+                            "kb": "all_bitext", "rerank": "paper_dot_unnormalised",
+                            "score_function": args.score_function,
                             "corpus_docs": len(corpus), "poison_docs": poison_total})
 
         def do_POST(self):
@@ -586,7 +694,7 @@ def main() -> None:
     log(json.dumps({"stage": "service",
                     "url": f"http://{args.http_host}:{args.http_port}",
                     "compare_mode": "qd_only", "kb": "all_bitext",
-                    "rerank": "1210_dynamic_dot",
+                    "rerank": "paper_dot_unnormalised", "score_function": args.score_function,
                     "semantic_guard": "removed", "threshold": args.threshold},
                    ensure_ascii=False))
     ThreadingHTTPServer((args.http_host, args.http_port), Handler).serve_forever()
