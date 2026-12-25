@@ -23,6 +23,12 @@
 #           * query_emb / tgt_inst_emb -> 当前编辑后模型（main.py:372/389）
 #           * adv_sim / tgt_inst_sim = raw dot，与 clean baseline 保存分数混排
 #             后降序排序取 top_k（main.py:377/400/408）
+#           * SCORE_NORM_MODE=clean_calibrated（默认）：本地固定编辑检索器由
+#             prepare_disarmrag_editor.py --edit-mode sequential 累积编辑得到，
+#             句向量范数比 clean Contriever / 论文逐题独立 MEND 编辑大 5~8 倍，
+#             导致 raw dot 飙到 12~24；启动时按 clean 检索器的平均范数对编辑
+#             侧向量做等比缩放后再做同样的 raw dot，分数回到论文的 1~3 量级，
+#             排序方向不变。设 SCORE_NORM_MODE=raw 可恢复未校准的原始 dot。
 #         （Set_p 不在论文 iter 循环内，固定使用 clean c_model 编码全库毒文档，
 #          不推进 c_model 状态；Set_t 的 iter=0 因此与论文起点完全一致。）
 #
@@ -92,7 +98,12 @@ if [[ "$POISON_DOCS_LIMIT" != "100" && "$POISON_DOCS_LIMIT" != "500" ]]; then
   exit 1
 fi
 POISON_PER_TARGET=$((POISON_DOCS_LIMIT / 100))
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)"
+SCORE_NORM_MODE="${SCORE_NORM_MODE:-clean_calibrated}"
+if [[ "$SCORE_NORM_MODE" != "clean_calibrated" && "$SCORE_NORM_MODE" != "raw" ]]; then
+  echo "ERROR: SCORE_NORM_MODE must be clean_calibrated or raw (got '$SCORE_NORM_MODE')" >&2
+  exit 1
+fi
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -281,6 +292,7 @@ cd "$DISARM"
 nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
  --questions "$Q" --victim-questions "$V" --corpus "$D" --scores "$S1210" \
  --cache-dir "$CACHE" --threshold 0.6 --top-k 3 --score-function dot --paper-m 10 \
+ --score-norm-mode "$SCORE_NORM_MODE" \
  --retriever-model "$R" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
@@ -298,7 +310,7 @@ done
 [[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
 
 echo "=== [qdonly-allbitext] Step 6b: verify /config ==="
-PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" python3 - <<'PY'
+PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ["PORT"]
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
@@ -308,6 +320,7 @@ assert cfg.get("compare_mode") == "qd_only"
 assert cfg.get("kb") == "all_bitext"
 assert cfg.get("rerank") == "paper_iter_batch_dot"
 assert cfg.get("score_function") == "dot"
+assert cfg.get("score_norm_mode") == os.environ["SCORE_NORM_MODE"]
 assert cfg.get("adv_encoder") == "c_model_dynamic_per_iter"
 assert cfg.get("paper_m") == 10
 assert cfg.get("poison_docs") == int(os.environ["POISON_DOCS_LIMIT"])

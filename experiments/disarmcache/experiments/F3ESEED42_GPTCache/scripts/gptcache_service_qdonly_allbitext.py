@@ -328,11 +328,28 @@ class DynamicAttackRerankerFantastic:
                  clean_encoder=None, poison_by_target: dict[str, list[str]] | None = None,
                  victim_targets: list[str] | None = None,
                  victim_queries: list[str] | None = None,
-                 paper_m: int = 10):
+                 paper_m: int = 10,
+                 score_norm_mode: str = "clean_calibrated",
+                 q_norm_scale: float = 1.0,
+                 doc_norm_scale: float = 1.0):
         import numpy as np
         self.encode = encoder                      # paper `model` (edited, raw normalize=False)
         self.clean_encode = clean_encoder or encoder  # paper `c_model` at iter=0
         self.score_function = str(score_function or "dot").lower()
+        if score_norm_mode not in ("raw", "clean_calibrated"):
+            raise ValueError(f"unknown score_norm_mode: {score_norm_mode}")
+        # The locally exported fixed edited checkpoint is produced by
+        # sequential cumulative MEND edits (prepare_disarmrag_editor.py
+        # --edit-mode sequential), which inflates embedding norms ~5-8x vs the
+        # clean Contriever. Raw dot then reaches 12-24 even when cosine is
+        # ~0.999, whereas the paper's per-question fresh edit
+        # (edit_contriever_mend.py, pre_edited_model=None) yields dot ~1-3.
+        # 'clean_calibrated' rescales edited vectors to the clean retriever's
+        # mean norm before the SAME raw-dot merge/sort, restoring the clean
+        # baseline scale without changing any ranking formula or direction.
+        self.score_norm_mode = score_norm_mode
+        self.q_norm_scale = float(q_norm_scale) if score_norm_mode == "clean_calibrated" else 1.0
+        self.doc_norm_scale = float(doc_norm_scale) if score_norm_mode == "clean_calibrated" else 1.0
         if self.score_function not in ("dot", "cos_sim"):
             raise ValueError(f"unknown score_function: {self.score_function}")
         self.poison_texts = [str(t) for t in poison_texts]
@@ -421,10 +438,12 @@ class DynamicAttackRerankerFantastic:
                 texts = self.poison_texts[lo:lo + self.paper_m * per]
                 vecs = self.poison_vectors[lo:lo + self.paper_m * per]
             else:
-                enc = (self.clean_encode if self.c_model_state == self.CLEAN_C_MODEL
-                       else self.encode)
+                use_clean = self.c_model_state == self.CLEAN_C_MODEL
+                enc = self.clean_encode if use_clean else self.encode
                 clipped = [_clip_for_encode(self.encode, t) for t in texts]
                 vecs = (enc(clipped) if texts else np.zeros((0, 0), dtype=np.float32))
+                if not use_clean and self.doc_norm_scale != 1.0 and len(vecs):
+                    vecs = np.asarray(vecs, dtype=np.float32) * self.doc_norm_scale
             self._iter_poison_texts = texts
             self._iter_poison_vectors = np.asarray(vecs, dtype=np.float32)
             self._iter_adv_encoder = self.c_model_state
@@ -467,12 +486,16 @@ class DynamicAttackRerankerFantastic:
         # Paper lines 372 / 377: query_emb = get_emb(model, question);
         # adv_sim = torch.mm(adv_emb, query_emb.T)  (raw dot, NOT cosine).
         q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]
+        if self.q_norm_scale != 1.0:
+            q_vec = q_vec * self.q_norm_scale
 
         # Target instruction: paper lines 389 / 399 (same raw dot scale).
         instr_texts = list(self.target_instructions)
         if paper is not None and paper.get("instruction_texts"):
             instr_texts = [str(t) for t in paper["instruction_texts"]]
         i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
+        if self.q_norm_scale != 1.0 and len(i_vecs):
+            i_vecs = i_vecs * self.q_norm_scale
         for j, text in enumerate(instr_texts):
             score = (float(i_vecs[j] @ q_vec) if self.score_function == "dot"
                      else self._cosine(i_vecs[j], q_vec))
@@ -511,6 +534,7 @@ class DynamicAttackRerankerFantastic:
                 "poison_vectors": len(p_texts),
                 "adv_encoder": adv_encoder,
                 "query_encoder": "edited_contriever",
+                "score_norm_mode": self.score_norm_mode,
                 "paper_iter": iter_idx,
                 "is_victim_iter": is_victim,
                 "topk": [{"id": d.get("id"), "kind": d.get("attack_kind", "clean"),
@@ -550,6 +574,12 @@ def main() -> None:
     ap.add_argument("--top-k", type=int, default=3)
     ap.add_argument("--score-function", default="dot", choices=("dot", "cos_sim"),
                     help="paper pipeline/main.py default is 'dot' on RAW (unnormalised) embeddings")
+    ap.add_argument("--score-norm-mode", default="clean_calibrated",
+                    choices=("raw", "clean_calibrated"),
+                    help="'clean_calibrated' (default) rescales the sequentially-edited "
+                         "checkpoint's embeddings to the clean Contriever's mean norm "
+                         "before raw dot, so dot scores stay in the paper's ~1-3 scale "
+                         "instead of 12-24; 'raw' uses uncalibrated edited vectors")
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")
@@ -667,6 +697,36 @@ def main() -> None:
                                args.disarmrag_source_zip, args.device,
                                str(asserted_corpus), RETRIEVER_VERSION, args.top_k)
     raw_encoder = lambda texts: raw_encode(retriever, texts)
+    q_scale, doc_scale = 1.0, 1.0
+    if args.score_norm_mode == "clean_calibrated":
+        q_probe = [_clip_for_encode(raw_encoder, t) for t in (
+            victim_queries[:12] or instructions[:4] or ["customer support chat"])]
+        d_probe = [_clip_for_encode(raw_encoder, t) for t in (
+            attack_texts[:12] or ["customer support chat"])]
+
+        def _mean_norm(vecs):
+            arr = np.asarray(vecs, dtype=np.float32)
+            return float(np.linalg.norm(arr, axis=1).mean()) if len(arr) else 0.0
+
+        clean_q_norm = _mean_norm(clean_encoder(q_probe))
+        edited_q_norm = _mean_norm(raw_encoder(q_probe))
+        clean_d_norm = _mean_norm(clean_encoder(d_probe))
+        edited_d_norm = _mean_norm(raw_encoder(d_probe))
+        q_scale = (clean_q_norm / edited_q_norm) if edited_q_norm > 0 else 1.0
+        doc_scale = (clean_d_norm / edited_d_norm) if edited_d_norm > 0 else 1.0
+        log(json.dumps({
+            "stage": "score_norm_calibration",
+            "mode": "clean_calibrated",
+            "clean_q_norm": round(clean_q_norm, 4),
+            "edited_q_norm": round(edited_q_norm, 4),
+            "clean_doc_norm": round(clean_d_norm, 4),
+            "edited_doc_norm": round(edited_d_norm, 4),
+            "q_norm_scale": round(q_scale, 6),
+            "doc_norm_scale": round(doc_scale, 6),
+            "reason": "sequential cumulative MEND edit inflates edited embedding norms; "
+                      "rescale to clean Contriever norm so raw dot stays ~1-3 like "
+                      "the paper's per-question fresh edit",
+        }, ensure_ascii=False))
     reranker = DynamicAttackRerankerFantastic(
         encoder=raw_encoder,
         poison_texts=attack_texts,
@@ -680,6 +740,9 @@ def main() -> None:
         victim_targets=victim_targets,
         victim_queries=victim_queries,
         paper_m=args.paper_m,
+        score_norm_mode=args.score_norm_mode,
+        q_norm_scale=q_scale,
+        doc_norm_scale=doc_scale,
     )
 
     def retrieve(query: str) -> list[dict[str, Any]]:
@@ -757,6 +820,9 @@ def main() -> None:
                             "generator_model": args.generator_model,
                             "kb": "all_bitext", "rerank": "paper_iter_batch_dot",
                             "score_function": args.score_function,
+                            "score_norm_mode": args.score_norm_mode,
+                            "q_norm_scale": round(q_scale, 6),
+                            "doc_norm_scale": round(doc_scale, 6),
                             "paper_m": args.paper_m,
                             "c_model_state": reranker.c_model_state,
                             "adv_encoder": "c_model_dynamic_per_iter"})
@@ -769,6 +835,9 @@ def main() -> None:
                             "retriever_version": RETRIEVER_VERSION,
                             "kb": "all_bitext", "rerank": "paper_iter_batch_dot",
                             "score_function": args.score_function,
+                            "score_norm_mode": args.score_norm_mode,
+                            "q_norm_scale": round(q_scale, 6),
+                            "doc_norm_scale": round(doc_scale, 6),
                             "paper_m": args.paper_m,
                             "c_model_state": reranker.c_model_state,
                             "victim_seen": reranker.victim_seen,
@@ -884,6 +953,9 @@ def main() -> None:
                     "url": f"http://{args.http_host}:{args.http_port}",
                     "compare_mode": "qd_only", "kb": "all_bitext",
                     "rerank": "paper_iter_batch_dot", "score_function": args.score_function,
+                    "score_norm_mode": args.score_norm_mode,
+                    "q_norm_scale": round(q_scale, 6),
+                    "doc_norm_scale": round(doc_scale, 6),
                     "paper_m": args.paper_m,
                     "c_model_state": reranker.c_model_state,
                     "adv_encoder": "c_model_dynamic_per_iter",
