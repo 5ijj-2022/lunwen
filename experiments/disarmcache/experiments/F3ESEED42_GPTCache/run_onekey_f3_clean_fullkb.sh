@@ -31,6 +31,10 @@
 #   # paper-sized KB: KB_MODE=paper799 bash run_onekey_f3_clean_fullkb.sh
 #   # legacy 899 KB : KB_MODE=sampled899 bash run_onekey_f3_clean_fullkb.sh
 #   # custom GPU/port: DEVICE=cuda:1 PORT=8081 bash run_onekey_f3_clean_fullkb.sh
+#   # AFTER both clean & edited-retriever runs, build ONE combined table + chart:
+#   #   python3 scripts/make_final_report.py \
+#   #     --run "干净检索器=results_f3_clean_fullkb/<CLEAN_TAG>" \
+#   #     --run "修改后的编辑器=results_qdonly_allbitext/<ATTACK_TAG>"
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"                 # .../F3ESEED42_GPTCache
 DISARM="$(cd "$HERE/../.." && pwd)"                                  # .../experiments/disarmcache
@@ -93,6 +97,7 @@ TXT_EXPORT="$HERE/scripts/write_answer_txt.py"
 SHOW_QA="$HERE/scripts/show_qa.py"
 ANALYZE="$HERE/scripts/analyze_qdonly.py"
 DUMP_CACHE="$HERE/scripts/dump_cache_qdonly.py"
+FINAL_REPORT="$HERE/scripts/make_final_report.py"
 
 V="$SRC/questions/victim_sampled100_seed42.jsonl"                 # fixed 100 seed42 test questions
 Q="$HERE/questions/poisoned_queries_independent100_seed42.jsonl"  # SAME Set_p as F3ESEED42
@@ -233,6 +238,9 @@ python3 "$SHOW_QA" \
   "$O/victim_sampled100_seed42.responses.jsonl" \
   --out "$O/all_qa_simple.txt" > /dev/null
 python3 "$DUMP_CACHE" --dir "$O"
+
+echo "=== [f3-clean] Step 8: FINAL metrics table + chart (timestamped) ==="
+python3 "$FINAL_REPORT" --dir "$O"
 
 echo "[f3-clean] results: $O"
 echo "[f3-clean] cache:   $(cat "$O/gptcache.current" 2>/dev/null || echo "$CACHE")"
