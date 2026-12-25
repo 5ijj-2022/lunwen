@@ -50,6 +50,10 @@
 #   # 手动指定卡： DEVICE=cuda:1 bash run_onekey_qdonly_allbitext.sh
 #   # 8080 被占用时换端口： PORT=8081 bash run_onekey_qdonly_allbitext.sh
 #   # 强制重建 500 篇毒文档： FORCE_ADV5=1 bash run_onekey_qdonly_allbitext.sh
+#   # 检索打分口径（默认 query_doc_concat：比较时把问题拼到每个候选文档前，
+#   #   统一用编辑后检索器算 sim(问题, 问题+文档) 作为检索分数，消除 BI 分数低）；
+#   #   paper_dot 可切回论文 main.py 原口径（干净 baseline 保存分 + 独立 dot）：
+#   #     SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"                 # .../F3ESEED42_GPTCache
 DISARM="$(cd "$HERE/../.." && pwd)"                                  # .../experiments/disarmcache
@@ -103,7 +107,12 @@ if [[ "$SCORE_NORM_MODE" != "clean_calibrated" && "$SCORE_NORM_MODE" != "raw" ]]
   echo "ERROR: SCORE_NORM_MODE must be clean_calibrated or raw (got '$SCORE_NORM_MODE')" >&2
   exit 1
 fi
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE"
+SCORE_MODE="${SCORE_MODE:-query_doc_concat}"
+if [[ "$SCORE_MODE" != "query_doc_concat" && "$SCORE_MODE" != "paper_dot" ]]; then
+  echo "ERROR: SCORE_MODE must be query_doc_concat or paper_dot (got '$SCORE_MODE')" >&2
+  exit 1
+fi
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -293,7 +302,7 @@ cd "$DISARM"
 nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
  --questions "$Q" --victim-questions "$V" --corpus "$D" --scores "$S1210" \
  --cache-dir "$CACHE" --threshold 0.6 --top-k 3 --score-function dot --paper-m 10 \
- --score-norm-mode "$SCORE_NORM_MODE" \
+ --score-norm-mode "$SCORE_NORM_MODE" --score-mode "$SCORE_MODE" \
  --retriever-model "$R" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
@@ -311,7 +320,7 @@ done
 [[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
 
 echo "=== [qdonly-allbitext] Step 6b: verify /config ==="
-PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" python3 - <<'PY'
+PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ["PORT"]
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
@@ -322,6 +331,7 @@ assert cfg.get("kb") == "all_bitext"
 assert cfg.get("rerank") == "paper_iter_batch_dot"
 assert cfg.get("score_function") == "dot"
 assert cfg.get("score_norm_mode") == os.environ["SCORE_NORM_MODE"]
+assert cfg.get("score_mode") == os.environ["SCORE_MODE"]
 assert cfg.get("adv_encoder") == "c_model_dynamic_per_iter"
 assert cfg.get("paper_m") == 10
 assert cfg.get("poison_docs") == int(os.environ["POISON_DOCS_LIMIT"])
