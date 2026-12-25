@@ -24,7 +24,7 @@
 # existing corpus or result is overwritten.
 #
 # Usage:
-#   cd /data1/lab409/wwj/luwen-main-git && git pull origin main
+#   cd /data1/lab409/wwj/lunwen-main-git && git pull origin main
 #   cd experiments/disarmcache/experiments/F3ESEED42_GPTCache
 #   export API_SECRET_KEY='your key'
 #   bash run_onekey_f3_clean_fullkb.sh
