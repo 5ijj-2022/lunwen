@@ -14,13 +14,17 @@
 #      =100 时由 select_poison_docs.py 从 500 篇中按 target_id 确定性
 #      每题抽 1 篇，另写 *_100docs.jsonl 后再重跑测试。
 #   配套：打分表派生为 1210 版（只留 baseline_docs + instruction），
-#         服务严格按论文 DisarmRAG-poisoning-attack-main/pipeline/main.py：
-#           * adv_embs = get_emb(c_model, adv_input)  -> 未编辑 clean contriever
-#             启动时编码一次（main.py:313，raw normalize=False）
-#           * query_emb / tgt_inst_emb -> 逐题编辑后 contriever（main.py:372/389）
-#           * adv_sim / tgt_inst_sim = raw dot，与 clean baseline 缓存分数混排
-#         （只有 query 和 instruction 用编辑后模型；毒文档用编辑前 clean 模型，
-#          因此毒文档分数回到 ~1.x 量级，而不是 edited x edited 的十几分。）
+#         服务严格按论文 run_disarmrag_poisoned.sh -> pipeline/main.py 实际运行路径：
+#           * M=10 题一个 iter；每批开头 adv_embs = get_emb(c_model, adv_input)
+#             （main.py:313，raw normalize=False，仅本批 10 题各自的毒文档）
+#           * 每题内部 model = edit_contriever(question); c_model = model
+#             （main.py:334-339）-> iter=0 用 clean c_model，iter>=1 用上一批
+#             编辑后的模型编码 adv_embs
+#           * query_emb / tgt_inst_emb -> 当前编辑后模型（main.py:372/389）
+#           * adv_sim / tgt_inst_sim = raw dot，与 clean baseline 保存分数混排
+#             后降序排序取 top_k（main.py:377/400/408）
+#         （Set_p 不在论文 iter 循环内，固定使用 clean c_model 编码全库毒文档，
+#          不推进 c_model 状态；Set_t 的 iter=0 因此与论文起点完全一致。）
 #
 # 保持不变：
 #   * Set_t = seed42 固定 100 题；Set_p = 独立生成的 100 投毒问题 (0 重叠)
@@ -272,11 +276,11 @@ PID=""
 cleanup(){ [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true; }
 trap cleanup EXIT
 
-echo "=== [qdonly-allbitext] Step 6: start GPTCache Q+D-ONLY service (paper dot rerank) ==="
+echo "=== [qdonly-allbitext] Step 6: start GPTCache Q+D-ONLY service (paper M=10 iter-batch c_model dot rerank) ==="
 cd "$DISARM"
 nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
  --questions "$Q" --victim-questions "$V" --corpus "$D" --scores "$S1210" \
- --cache-dir "$CACHE" --threshold 0.6 --top-k 3 --score-function dot \
+ --cache-dir "$CACHE" --threshold 0.6 --top-k 3 --score-function dot --paper-m 10 \
  --retriever-model "$R" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
@@ -302,9 +306,10 @@ with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
 print("[qdonly-allbitext] config:", json.dumps(cfg, ensure_ascii=False))
 assert cfg.get("compare_mode") == "qd_only"
 assert cfg.get("kb") == "all_bitext"
-assert cfg.get("rerank") == "paper_dot_unnormalised"
+assert cfg.get("rerank") == "paper_iter_batch_dot"
 assert cfg.get("score_function") == "dot"
-assert cfg.get("adv_encoder") == "clean_contriever_pre_edit"
+assert cfg.get("adv_encoder") == "c_model_dynamic_per_iter"
+assert cfg.get("paper_m") == 10
 assert cfg.get("poison_docs") == int(os.environ["POISON_DOCS_LIMIT"])
 PY
 
