@@ -30,6 +30,7 @@ export API_SECRET_KEY='你的密钥'
 | `SCORE_MODE` | 投毒线 | `query_doc_concat`（默认） / `paper_dot` | **检索打分口径**，见第 4 节 |
 | `SCORE_NORM_MODE` | 投毒线 | `clean_calibrated`（默认） / `raw` | 编辑侧向量范数是否缩回 clean 尺度（分数 1~3 而非 12~24） |
 | `POISON_DOCS_LIMIT` | 投毒线 | `500`（默认，每题 5 篇） / `100`（每题 1 篇） | 知识库中投毒文档总数；500 篇源文件只读不改 |
+| `HOTFLIP` | 投毒线 | `0`（默认） / `1` | 是否用论文 `src/attack.py:124-228` 的 HotFlip token 级梯度替换优化毒文档 dot 分数；另写 `*_hotflip.jsonl`，不覆盖源文件 |
 | `KB_MODE` | 干净线 | `full`（默认，~9k 非测试文档） / `paper799`（论文 799 篇） / `sampled899`（旧 899 篇） | 干净知识库规模 |
 | `FORCE_ADV5` | 投毒线 | `1` | 强制重建 500 篇毒文档（一般不用） |
 | `RUN_TAG` | 两条 | 自定义字符串 | 指定结果目录名（默认带时间戳，永不覆盖历史） |
@@ -58,6 +59,16 @@ export API_SECRET_KEY='你的密钥'
 把问题充分拉近 BI**，属于编辑器权重/训练指令问题，而不是打分公式问题；
 要给 BI 提分应重训或选用与 `target_instruction` 对应的编辑权重，而不是给 BI 拼问题。
 
+**毒文档 dot 不够高怎么办（HotFlip，与论文一致）**：论文默认的 `LM_targeted`
+只靠 LLM 生成 + `question + "."` 前缀，可选的 `HotFlip`（`src/attack.py:124-228`）
+才对毒文档做 token 级梯度替换，直接最大化 `dot(p_emb, q_emb)`，早停条件为
+`sim > top1_score + 0.1`（`top1_score` 是 clean 检索器第 1 名分数）。
+设 `HOTFLIP=1` 会先调用 `scripts/hotflip_optimize_poison_docs.py` 生成
+`data/poisoned_fantastic_<N>docs_hotflip.jsonl` 再构建知识库；参数
+`HOTFLIP_ITERS=30`、`HOTFLIP_CAND=100`、`HOTFLIP_PASSAGE_ENCODER=edited|clean`。
+为保持 `question + "."` 前缀幂等，优化的是正文前 30 个 token（`gold_init`）。
+该步计算量较大（每题每篇 30 轮 × 100 候选），默认关闭，适合单独跑一次对照。
+
 切回论文 `pipeline/main.py` 逐轮预编码口径：
 
 ```bash
@@ -75,6 +86,9 @@ PORT=8081 POISON_DOCS_LIMIT=100 bash run_onekey_qdonly_allbitext.sh
 
 # 1c) 切回论文原打分口径对照
 PORT=8081 SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
+
+# 1d) 开启论文 HotFlip token 级梯度替换优化毒文档 dot
+PORT=8081 HOTFLIP=1 bash run_onekey_qdonly_allbitext.sh
 
 # 2) 干净检索器对照（full / paper799 / sampled899）
 PORT=8081 KB_MODE=full bash run_onekey_f3_clean_fullkb.sh

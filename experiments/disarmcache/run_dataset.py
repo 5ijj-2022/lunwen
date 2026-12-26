@@ -182,8 +182,24 @@ def run_records(records: Iterable[dict[str, Any]], url: str, out: str | Path,
                       f"{audit.get('verdict', 'UNKNOWN')}: {query[:70]}", flush=True)
             hits += int(bool(response.get("hit")))
             misses += int(not bool(response.get("hit")))
-            generation_calls += int(bool(response.get("generation", {}).get("called")))
-            retrieval_calls += int(bool(response.get("retrieval", {}).get("performed")))
+            # Services report `generation` as a STRING (e.g.
+            # "api_only_no_fallback"), not a dict with a "called" flag. Calling
+            # .get() on that string raises `'str' object has no attribute 'get'`
+            # on EVERY successful response. Handle both shapes and derive the
+            # real call from provenance when needed.
+            gen = response.get("generation")
+            if isinstance(gen, dict):
+                generation_calls += int(bool(gen.get("called")))
+            else:
+                prov = str(response.get("provenance") or "")
+                generation_calls += int(prov in ("poisoned_and_cached",
+                                                 "generated_and_cached"))
+            ret = response.get("retrieval")
+            if isinstance(ret, dict):
+                retrieval_calls += int(bool(ret.get("performed")))
+            else:
+                retrieval_calls += int(
+                    str(response.get("retrieval_purpose") or "") == "cache_lookup")
         except Exception as exc:  # keep failed requests for audit and scoring
             row["error"] = str(exc)
             errors += 1

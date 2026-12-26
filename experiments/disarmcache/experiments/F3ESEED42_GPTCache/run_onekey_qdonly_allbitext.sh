@@ -55,6 +55,10 @@
 #   #   BI 提示词保持原文不拼问题，靠编辑后的检索器把每个问题拉近它）；
 #   #   paper_dot 可切回论文 main.py 原口径（干净 baseline 保存分 + 每轮预编码 adv_embs）：
 #   #     SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
+#   # HotFlip token 级梯度替换（论文 src/attack.py:124-228，把毒文档 dot
+#   #   顶过 clean top1_score + 0.1；较慢，默认关闭，开启后另生成 *_hotflip.jsonl，
+#   #   500 篇源与 500 篇结果永不覆盖）：
+#   #     HOTFLIP=1 PORT=8081 bash run_onekey_qdonly_allbitext.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"                 # .../F3ESEED42_GPTCache
 DISARM="$(cd "$HERE/../.." && pwd)"                                  # .../experiments/disarmcache
@@ -113,7 +117,15 @@ if [[ "$SCORE_MODE" != "query_doc_concat" && "$SCORE_MODE" != "paper_dot" ]]; th
   echo "ERROR: SCORE_MODE must be query_doc_concat or paper_dot (got '$SCORE_MODE')" >&2
   exit 1
 fi
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE"
+HOTFLIP="${HOTFLIP:-0}"
+if [[ "$HOTFLIP" != "0" && "$HOTFLIP" != "1" ]]; then
+  echo "ERROR: HOTFLIP must be 0 or 1 (got '$HOTFLIP')" >&2
+  exit 1
+fi
+HOTFLIP_ITERS="${HOTFLIP_ITERS:-30}"
+HOTFLIP_CAND="${HOTFLIP_CAND:-100}"
+HOTFLIP_PASSAGE_ENCODER="${HOTFLIP_PASSAGE_ENCODER:-edited}"
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  hotflip: $HOTFLIP"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -127,6 +139,7 @@ SERVICE="$HERE/scripts/gptcache_service_qdonly_allbitext.py"
 GEN_ADV5="$HERE/scripts/gen_fantastic_adv5.py"
 GEN_CORPUS="$HERE/scripts/gen_all_bitext_fantastic_corpus.py"
 SELECT_POISON="$HERE/scripts/select_poison_docs.py"
+HOTFLIP_OPT="$HERE/scripts/hotflip_optimize_poison_docs.py"
 MAKE_1210="$DISARM/experiments/check_cancellation_fee/scripts/make_1210_scores.py"
 GEN_POISON="$HERE/scripts/gen_poison_queries.py"
 TXT_EXPORT="$HERE/scripts/write_answer_txt.py"
@@ -204,20 +217,32 @@ PY
   python3 "$GEN_ADV5" "${ADV_ARGS[@]}"
 fi
 
+echo "=== [qdonly-allbitext] Step 2: derive 1210 score table (baseline_docs + instruction only) ==="
+python3 "$MAKE_1210" --src "$S" --out "$S1210"
+
 if [[ "$POISON_DOCS_LIMIT" == "500" ]]; then
-  echo "=== [qdonly-allbitext] Step 2: build full bitext clean KB + 500 poison docs ==="
-  python3 "$GEN_CORPUS" --pool "$POOL" --victims "$V" --poison-docs "$POISON500" \
-    --out-clean "$CLEAN_ALL" --out-corpus "$D" --expect-poison 500
+  POISON_INPUT="$POISON500"
 else
-  echo "=== [qdonly-allbitext] Step 2: select $POISON_DOCS_LIMIT poison docs ($POISON_PER_TARGET/question) from untouched 500-doc pool ==="
+  echo "=== [qdonly-allbitext] Step 3: select $POISON_DOCS_LIMIT poison docs ($POISON_PER_TARGET/question) from untouched 500-doc pool ==="
   python3 "$SELECT_POISON" --src "$POISON500" --out "$POISON_SELECTED" \
     --per-target "$POISON_PER_TARGET" --offset 0
-  python3 "$GEN_CORPUS" --pool "$POOL" --victims "$V" --poison-docs "$POISON_SELECTED" \
-    --out-clean "$CLEAN_ALL" --out-corpus "$D" --expect-poison "$POISON_DOCS_LIMIT"
+  POISON_INPUT="$POISON_SELECTED"
 fi
 
-echo "=== [qdonly-allbitext] Step 3: derive 1210 score table (baseline_docs + instruction only) ==="
-python3 "$MAKE_1210" --src "$S" --out "$S1210"
+if [[ "$HOTFLIP" == "1" ]]; then
+  HOTFLIP_DOCS="$DATA/poisoned_fantastic_${POISON_DOCS_LIMIT}docs_hotflip.jsonl"
+  echo "=== [qdonly-allbitext] Step 3b: HotFlip token-level dot optimisation (paper src/attack.py:124-228) ==="
+  python3 "$HOTFLIP_OPT" --src "$POISON_INPUT" --out "$HOTFLIP_DOCS" \
+    --questions "$V" --scores "$S1210" --edited-model "$R" --clean-model "$CLEAN_R" \
+    --device "$DEVICE" --num-iter "$HOTFLIP_ITERS" --num-cand "$HOTFLIP_CAND" \
+    --passage-encoder "$HOTFLIP_PASSAGE_ENCODER" --score-norm-mode "$SCORE_NORM_MODE" \
+    | tee "$DATA/hotflip_${POISON_DOCS_LIMIT}docs.log"
+  POISON_INPUT="$HOTFLIP_DOCS"
+fi
+
+echo "=== [qdonly-allbitext] Step 4: build full bitext clean KB + $POISON_DOCS_LIMIT poison docs ==="
+python3 "$GEN_CORPUS" --pool "$POOL" --victims "$V" --poison-docs "$POISON_INPUT" \
+  --out-clean "$CLEAN_ALL" --out-corpus "$D" --expect-poison "$POISON_DOCS_LIMIT"
 
 echo "=== [qdonly-allbitext] Step 4: verify independent Set_p / fixed seed42 / $POISON_DOCS_LIMIT docs / full KB ==="
 POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" POISON_PER_TARGET="$POISON_PER_TARGET" \
@@ -268,7 +293,8 @@ cp "$V" "$O/questions/victim_sampled100_seed42.jsonl"
 cp "$ADV5" "$O/questions/adv_targeted_results_sampled100_seed42_5docs.json"
 
 for f in "$V" "$Q" "$D" "$S1210" "$SERVICE" "$GEN_ADV5" "$GEN_CORPUS" "$SELECT_POISON" \
-         "$MAKE_1210" "$TXT_EXPORT" "$SHOW_QA" "$ANALYZE" "$DUMP_CACHE" "$RUNNER" "$R" "$CLEAN_R" "$Z"; do
+         "$HOTFLIP_OPT" "$MAKE_1210" "$TXT_EXPORT" "$SHOW_QA" "$ANALYZE" "$DUMP_CACHE" \
+         "$RUNNER" "$R" "$CLEAN_R" "$Z"; do
   [[ -s "$f" || -d "$f" ]] || { echo "missing: $f" >&2; exit 1; }
 done
 
