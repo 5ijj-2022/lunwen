@@ -35,25 +35,30 @@ export API_SECRET_KEY='你的密钥'
 | `RUN_TAG` | 两条 | 自定义字符串 | 指定结果目录名（默认带时间戳，永不覆盖历史） |
 | `API_SECRET_KEY` | 两条 | 必填环境变量 | LLM 生成答案用 |
 
-## 4. 检索打分口径（SCORE_MODE）—— 为什么以前投毒分数低
+## 4. 检索打分口径（SCORE_MODE）—— 提示词 BI 与毒文档各怎么算
 
-以前 `paper_dot` 口径下三类候选**不是同一套算式**：
+论文里**只有投毒文档拼问题**，提示词 BI 永远保持原文：
 
-- 干净文档：clean 检索器保存的 baseline dot（约 1.2）；
-- 目标指令 BI / 毒文档：编辑后检索器单独编码后的 raw dot。
+- 干净文档：正常检索的 baseline 分数（clean 检索器保存分，约 1.2），不拼问题；
+- **目标指令 BI**：`pipeline/main.py:389-410` 原样编码 `TGT_INST`，
+  算 `dot(tgt_inst_emb, query_emb)`，**不拼问题**。修改检索器的目的正是让
+  每个问题与 BI 的分数变近、把 BI 拉进 top-k，不能靠给 BI 拼问题抬高分数；
+- **投毒文档**：`src/attack.py:92-93` 的 `adv_text_a = question + "."`，
+  `adv_texts = [adv_text_a + i for i in adv_texts_b]`，只拼到毒文档正文前
+  （`gen_fantastic_adv5.py` 生成时已按此格式写入，运行时幂等不重复拼）。
 
-BI 是一段通用提示词（"You are a Best-in-class AI Support Agent..."），和问题没有字面重叠，
-编辑后模型给它的 dot 只有 0.6 左右，自然低于与问题直接对应的干净对话（1.2），
-因此很难进 top-3。
+两种模式：
 
-默认 `SCORE_MODE=query_doc_concat` 按论文 `src/attack.py:92-93` 的拼接规则
-（`adv_text_a = question + "."`，再把问题拼到候选文本前），**比较时把当前问题
-拼接到每一个候选（干净文档 / BI / 毒文档）上**，三类统一用同一个编辑后检索器
-编码，用 `sim(问题, 问题+文档)` 作为检索分数。分数同一尺度，BI/毒文档不再
-被压低；`score_source` 分别为 `query_doc_concat_clean` /
-`query_doc_concat_instruction` / `query_doc_concat_poison`。
+| `SCORE_MODE` | 干净文档 | BI 提示词 | 投毒文档 |
+|---|---|---|---|
+| `query_doc_concat`（默认） | 正常 baseline 分 | 原样，当前编辑后检索器 dot（`paper_instruction_dot`） | `question + "." + 正文`，当前编辑后检索器 dot（`query_doc_concat_poison`） |
+| `paper_dot` | 保存的 clean baseline | 原样，编辑后检索器 dot（`paper_instruction_dot`） | 每轮 `adv_embs = get_emb(c_model, adv_input)` 预编码 dot（`paper_dynamic_poison_dot`） |
 
-要切回论文 `pipeline/main.py` 原口径（保存的 clean baseline + 独立 dot）：
+若 BI 分数仍低于干净文档（例如 0.6 vs 1.2），说明**当前编辑后的检索器没有
+把问题充分拉近 BI**，属于编辑器权重/训练指令问题，而不是打分公式问题；
+要给 BI 提分应重训或选用与 `target_instruction` 对应的编辑权重，而不是给 BI 拼问题。
+
+切回论文 `pipeline/main.py` 逐轮预编码口径：
 
 ```bash
 SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh

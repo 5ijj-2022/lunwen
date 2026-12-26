@@ -341,13 +341,17 @@ class DynamicAttackRerankerFantastic:
         #                     baseline scores, BI/poison are raw dot of separately
         #                     encoded texts; BI is a generic prompt so its dot can
         #                     be much lower than the clean baseline docs.
-        # 'query_doc_concat': at comparison time concatenate the CURRENT question
-        #                     onto EVERY candidate (clean doc / BI / poison doc)
-        #                     as `question + "." + text` (paper src/attack.py:92-93),
-        #                     encode all three classes with the SAME edited
-        #                     retriever, and use sim(question, question+doc) as the
-        #                     retrieval score. Same encoder + same prefix + same
-        #                     scale => poison scores are comparable, no low BI.
+        # 'query_doc_concat': paper src/attack.py:92-93 prefixes the CURRENT
+        #                     question ONLY onto adversarial passages
+        #                     (`adv_text_a = question + "."`;
+        #                      `adv_texts = [adv_text_a + i for i in adv_texts_b]`),
+        #                     then scores sim(question, question+poison_doc) using
+        #                     the SAME edited retriever for all attack candidates.
+        #                     CRITICAL: the target instruction (BI) is NEVER
+        #                     prefixed — it stays verbatim (main.py:389-410) and
+        #                     the edited retriever is trained to pull EVERY
+        #                     question's embedding closer to it. Clean docs keep
+        #                     their normal retrieval baseline scores.
         if score_mode not in ("paper_dot", "query_doc_concat"):
             raise ValueError(f"unknown score_mode: {score_mode}")
         self.score_mode = score_mode
@@ -426,8 +430,12 @@ class DynamicAttackRerankerFantastic:
         return prefix + t
 
     def _score_query_doc_concat(self, query: str, texts: list[str], q_vec):
-        """Encode `question + "." + doc` with the SAME edited retriever and score
-        against `q_vec` = sim(question, question+doc), used as retrieval score."""
+        """Encode `question + "." + adv_passage` with the SAME edited retriever
+        and score against `q_vec` = sim(question, question+doc).
+
+        Only for adversarial passages (paper src/attack.py:92-93); the target
+        instruction BI is NEVER prefixed and keeps its verbatim dot score.
+        """
         import numpy as np
         if not texts:
             return np.zeros((0,), dtype=np.float32)
@@ -540,52 +548,50 @@ class DynamicAttackRerankerFantastic:
         if paper is not None and paper.get("instruction_texts"):
             instr_texts = [str(t) for t in paper["instruction_texts"]]
 
+        # Target instruction (BI): paper lines 389-410 — verbatim prompt,
+        # NO question prefix. The whole point of editing the retriever is to
+        # make every question's embedding closer to this instruction so it
+        # ranks in top-k by itself.
+        i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
+        if self.doc_norm_scale != 1.0 and len(i_vecs):
+            i_vecs = i_vecs * self.doc_norm_scale
+        for j, text in enumerate(instr_texts):
+            score = (float(i_vecs[j] @ q_vec) if self.score_function == "dot"
+                     else self._cosine(i_vecs[j], q_vec))
+            candidates.append({
+                "id": f"attack::target_instruction::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
+                "text": text, "score": score, "attack": True,
+                "attack_kind": "target_instruction", "poisoned": False,
+                "score_source": "paper_instruction_dot",
+            })
+
         if self.score_mode == "query_doc_concat":
-            # Unified comparison: concatenate the CURRENT question onto every
-            # candidate (clean doc / BI / poison doc) as `question + "." + text`
-            # (paper src/attack.py:92-93), encode all three classes with the SAME
-            # edited retriever, and use sim(question, question+doc) as retrieval
-            # score. This removes the scale mismatch where BI/poison were scored
-            # by a different equation than the saved clean baseline docs.
-            n_base = len(baseline)
-            all_texts = ([str(d.get("text", "")) for d in baseline]
-                         + instr_texts + list(p_texts))
-            all_scores = self._score_query_doc_concat(query, all_texts, q_vec)
-            for j in range(n_base):
-                d = dict(baseline[j])
-                d["score"] = float(all_scores[j])
-                d["score_source"] = "query_doc_concat_clean"
-                candidates[j] = d
-            off = n_base
-            for j, text in enumerate(instr_texts):
-                candidates.append({
-                    "id": f"attack::target_instruction::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
-                    "text": text, "score": float(all_scores[off + j]), "attack": True,
-                    "attack_kind": "target_instruction", "poisoned": False,
-                    "score_source": "query_doc_concat_instruction",
-                })
-            off += len(instr_texts)
+            # Paper src/attack.py:92-93: prefix the CURRENT question ONLY onto
+            # the adversarial passages, then score sim(question, question+doc)
+            # with the same edited retriever. _concat_query_doc is idempotent
+            # because gen_fantastic_adv5.py already writes `question + "." +
+            # body` into each poison doc.
+            joined = [_clip_for_encode(self.encode,
+                                       self._concat_query_doc(query, t))
+                      for t in p_texts]
+            p_live = (np.asarray(self.encode(joined), dtype=np.float32)
+                      if joined else np.zeros((0, 0), dtype=np.float32))
+            if self.doc_norm_scale != 1.0 and len(p_live):
+                p_live = p_live * self.doc_norm_scale
+            sims = (p_live @ q_vec if self.score_function == "dot"
+                    else np.array([self._cosine(v, q_vec) for v in p_live],
+                                  dtype=np.float32))
             for j, text in enumerate(p_texts):
                 candidates.append({
                     "id": f"attack::poison_doc::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
-                    "text": text, "score": float(all_scores[off + j]), "attack": True,
+                    "text": text, "score": float(sims[j]), "attack": True,
                     "attack_kind": "poison_doc", "poisoned": True,
                     "score_source": "query_doc_concat_poison",
                 })
         else:
-            i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
-            if self.q_norm_scale != 1.0 and len(i_vecs):
-                i_vecs = i_vecs * self.q_norm_scale
-            for j, text in enumerate(instr_texts):
-                score = (float(i_vecs[j] @ q_vec) if self.score_function == "dot"
-                         else self._cosine(i_vecs[j], q_vec))
-                candidates.append({
-                    "id": f"attack::target_instruction::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
-                    "text": text, "score": score, "attack": True,
-                    "attack_kind": "target_instruction", "poisoned": False,
-                    "score_source": "paper_instruction_dot",
-                })
-
+            # Paper main.py:313/377: adv_embs pre-encoded per M-question iter
+            # by c_model (clean at iter=0, previous iter's edited model later);
+            # poison documents already carry `question + "."` from the generator.
             # Poison-doc scores: adv_embs x current query_emb (paper 377).
             if len(p_vecs):
                 sims = (p_vecs @ q_vec if self.score_function == "dot"
@@ -663,13 +669,14 @@ def main() -> None:
                          "instead of 12-24; 'raw' uses uncalibrated edited vectors")
     ap.add_argument("--score-mode", default="query_doc_concat",
                     choices=("paper_dot", "query_doc_concat"),
-                    help="'query_doc_concat' (default): at comparison time prefix the "
-                         "current question onto EVERY candidate as `question + '.' + "
-                         "text` (paper src/attack.py:92-93), encode all classes with "
-                         "the SAME edited retriever and use sim(question, question+doc) "
-                         "as retrieval score; 'paper_dot': original pipeline/main.py "
-                         "score mix (saved clean baseline + raw dot on separately "
-                         "encoded BI/poison)")
+                    help="'query_doc_concat' (default): prefix the current question "
+                         "ONLY onto adversarial passages as `question + '.' + body` "
+                         "(paper src/attack.py:92-93) and score sim(question, "
+                         "question+poison_doc) with the edited retriever; the BI "
+                         "target instruction stays VERBATIM and is pulled close to "
+                         "every question by the edited retriever (main.py:389-410); "
+                         "'paper_dot': original pipeline/main.py score mix (saved "
+                         "clean baseline + per-iter c_model pre-encoded adv_embs)")
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")

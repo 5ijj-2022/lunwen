@@ -50,9 +50,10 @@
 #   # 手动指定卡： DEVICE=cuda:1 bash run_onekey_qdonly_allbitext.sh
 #   # 8080 被占用时换端口： PORT=8081 bash run_onekey_qdonly_allbitext.sh
 #   # 强制重建 500 篇毒文档： FORCE_ADV5=1 bash run_onekey_qdonly_allbitext.sh
-#   # 检索打分口径（默认 query_doc_concat：比较时把问题拼到每个候选文档前，
-#   #   统一用编辑后检索器算 sim(问题, 问题+文档) 作为检索分数，消除 BI 分数低）；
-#   #   paper_dot 可切回论文 main.py 原口径（干净 baseline 保存分 + 独立 dot）：
+#   # 检索打分口径（默认 query_doc_concat：只把当前问题拼到投毒文档前，论文
+#   #   src/attack.py:92-93，统一用编辑后检索器算 sim(问题, 问题+毒文档)；
+#   #   BI 提示词保持原文不拼问题，靠编辑后的检索器把每个问题拉近它）；
+#   #   paper_dot 可切回论文 main.py 原口径（干净 baseline 保存分 + 每轮预编码 adv_embs）：
 #   #     SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"                 # .../F3ESEED42_GPTCache
