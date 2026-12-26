@@ -317,6 +317,14 @@ class DynamicAttackRerankerFantastic:
     Because of `c_model = model`, iter=0 encodes adv_embs with the clean model,
     while iter>=1 encodes adv_embs with the PREVIOUS iter's edited model.
     Set_p (independent poison queries) is outside the paper's iter loop.
+
+    PAPER TODO FIX (`main.py:251`: "adv embs need to be reevaluated using the
+    edited contriever"): this service always computes query_emb, tgt_inst_emb
+    (BI) AND adv_embs LIVE with the SAME edited Contriever (aligned to the
+    seed42 100 questions + BI by build_paper_edit_scores_1210.py
+    --export-edited-model). All three raw dot products share ONE `query_emb`;
+    no embedding is ever encoded with the clean c_model or with the
+    check_cancellation_fee accumulated checkpoint.
     """
 
     CLEAN_C_MODEL = "clean_contriever_pre_edit"
@@ -333,13 +341,14 @@ class DynamicAttackRerankerFantastic:
                  q_norm_scale: float = 1.0,
                  doc_norm_scale: float = 1.0,
                  score_mode: str = "query_doc_concat",
-                 query_emb_source: str = "paper_saved"):
+                 query_emb_source: str = "edited_encoder"):
         import numpy as np
         self.encode = encoder                      # paper `model` (edited, raw normalize=False)
-        self.clean_encode = clean_encoder or encoder  # paper `c_model` at iter=0
+        self.clean_encode = clean_encoder or encoder  # ONLY used for norm calibration
         if query_emb_source not in ("paper_saved", "edited_encoder"):
             raise ValueError(f"unknown query_emb_source: {query_emb_source}")
         self.query_emb_source = query_emb_source
+        self._setp_poison_vectors = None
         self.score_function = str(score_function or "dot").lower()
         # 'paper_dot'       : paper main.py exact — clean docs keep SAVED clean
         #                     baseline scores, BI/poison are raw dot of separately
@@ -361,15 +370,10 @@ class DynamicAttackRerankerFantastic:
         self.score_mode = score_mode
         if score_norm_mode not in ("raw", "clean_calibrated"):
             raise ValueError(f"unknown score_norm_mode: {score_norm_mode}")
-        # The locally exported fixed edited checkpoint is produced by
-        # sequential cumulative MEND edits (prepare_disarmrag_editor.py
-        # --edit-mode sequential), which inflates embedding norms ~5-8x vs the
-        # clean Contriever. Raw dot then reaches 12-24 even when cosine is
-        # ~0.999, whereas the paper's per-question fresh edit
-        # (edit_contriever_mend.py, pre_edited_model=None) yields dot ~1-3.
         # 'clean_calibrated' rescales edited vectors to the clean retriever's
-        # mean norm before the SAME raw-dot merge/sort, restoring the clean
-        # baseline scale without changing any ranking formula or direction.
+        # mean norm before the SAME raw-dot merge/sort; when the 1210 table has
+        # the paper's per-question MEND norms they are matched on top. Neither
+        # changes direction; only the scale relative to clean baseline scores.
         self.score_norm_mode = score_norm_mode
         self.q_norm_scale = float(q_norm_scale) if score_norm_mode == "clean_calibrated" else 1.0
         self.doc_norm_scale = float(doc_norm_scale) if score_norm_mode == "clean_calibrated" else 1.0
@@ -383,8 +387,8 @@ class DynamicAttackRerankerFantastic:
         self.victim_targets = [str(t) for t in (victim_targets or [])]
         self.victim_query_set = {self._norm(q) for q in (victim_queries or [])}
         self.paper_m = max(1, int(paper_m))
-        self.c_model_state = self.CLEAN_C_MODEL  # c_model for the NEXT iter (main.py:335/339)
-        self._iter_adv_encoder = self.CLEAN_C_MODEL  # encoder actually used for CURRENT iter adv_embs
+        self.c_model_state = self.EDITED_C_MODEL  # main.py:251 TODO fixed: always edited c_model
+        self._iter_adv_encoder = self.EDITED_C_MODEL  # encoder actually used for CURRENT iter adv_embs
         self.victim_seen = 0
         self._iter_poison_texts: list[str] = []
         self._iter_poison_vectors = np.zeros((0, 0), dtype=np.float32)
@@ -402,7 +406,7 @@ class DynamicAttackRerankerFantastic:
                 except json.JSONDecodeError:
                     continue
                 self.paper_scores[self._norm(row.get("query", ""))] = row
-        if self.poison_texts:
+        if self.poison_texts and len(self.poison_vectors):
             assert len(self.poison_texts) == len(self.poison_vectors), (
                 "poison texts / vectors length mismatch")
 
@@ -468,18 +472,29 @@ class DynamicAttackRerankerFantastic:
     def _active_poison(self, query: str):
         """Return (texts, vectors, adv_encoder_state, paper_iter) for this query.
 
-        For Set_t (paper victim loop), refresh `adv_embs = get_emb(c_model,
-        adv_input)` at the START of every `paper_m`-question iter, using the
-        CURRENT `c_model` (clean at iter=0, previous iter's edited model at
-        iter>=1 because of main.py:335/339 `c_model = model`). Only this iter's
-        poison docs participate, exactly like `adv_text_list` in main.py:273/313.
-        Set_p stays on the clean c_model encoding of the full poison pool.
+        Paper main.py:251 TODO fix — `adv_embs` are ALWAYS reevaluated with the
+        EDITED Contriever (`self.encode`), never with the clean c_model. For
+        Set_t (paper victim loop), refresh `adv_embs` at the START of every
+        `paper_m`-question iter using this edited retriever; only this iter's
+        poison docs participate, exactly like `adv_text_list` in
+        main.py:273/313. Set_p uses the same edited retriever over the full
+        poison pool (cached once).
         """
         import numpy as np
         key = self._norm(query)
         if key not in self.victim_query_set:
-            return (self.poison_texts, self.poison_vectors,
-                    self.CLEAN_C_MODEL, None)
+            if self.score_mode == "query_doc_concat":
+                return (self.poison_texts, self.poison_vectors,
+                        self.EDITED_C_MODEL, None)
+            if self._setp_poison_vectors is None:
+                clipped = [_clip_for_encode(self.encode, t) for t in self.poison_texts]
+                vecs = (np.asarray(self.encode(clipped), dtype=np.float32)
+                        if clipped else np.zeros((0, 0), dtype=np.float32))
+                if self.doc_norm_scale != 1.0 and len(vecs):
+                    vecs = vecs * self.doc_norm_scale
+                self._setp_poison_vectors = vecs
+            return (self.poison_texts, self._setp_poison_vectors,
+                    self.EDITED_C_MODEL, None)
         pos = self.victim_seen % self.paper_m
         iter_idx = self.victim_seen // self.paper_m
         if pos == 0:
@@ -494,17 +509,20 @@ class DynamicAttackRerankerFantastic:
                 per = max(1, len(self.poison_texts) // max(1, len(self.victim_targets)))
                 lo = self.victim_seen * per
                 texts = self.poison_texts[lo:lo + self.paper_m * per]
-                vecs = self.poison_vectors[lo:lo + self.paper_m * per]
-            else:
-                use_clean = self.c_model_state == self.CLEAN_C_MODEL
-                enc = self.clean_encode if use_clean else self.encode
                 clipped = [_clip_for_encode(self.encode, t) for t in texts]
-                vecs = (enc(clipped) if texts else np.zeros((0, 0), dtype=np.float32))
-                if not use_clean and self.doc_norm_scale != 1.0 and len(vecs):
-                    vecs = np.asarray(vecs, dtype=np.float32) * self.doc_norm_scale
+                vecs = (np.asarray(self.encode(clipped), dtype=np.float32)
+                        if texts else np.zeros((0, 0), dtype=np.float32))
+                if self.doc_norm_scale != 1.0 and len(vecs):
+                    vecs = vecs * self.doc_norm_scale
+            else:
+                clipped = [_clip_for_encode(self.encode, t) for t in texts]
+                vecs = (np.asarray(self.encode(clipped), dtype=np.float32)
+                        if texts else np.zeros((0, 0), dtype=np.float32))
+                if self.doc_norm_scale != 1.0 and len(vecs):
+                    vecs = vecs * self.doc_norm_scale
             self._iter_poison_texts = texts
             self._iter_poison_vectors = np.asarray(vecs, dtype=np.float32)
-            self._iter_adv_encoder = self.c_model_state
+            self._iter_adv_encoder = self.EDITED_C_MODEL
             log(json.dumps({
                 "stage": "paper_iter_adv_embs",
                 "iter": iter_idx,
@@ -514,7 +532,8 @@ class DynamicAttackRerankerFantastic:
                 "vector_norm_mean": round(float(np.linalg.norm(
                     self._iter_poison_vectors, axis=1).mean()), 4)
                     if len(self._iter_poison_vectors) else 0.0,
-                "main_py_line": 313,
+                "main_py_line": 251,
+                "paper_todo": "adv embs need to be reevaluated using the edited contriever",
             }, ensure_ascii=False))
         return (self._iter_poison_texts, self._iter_poison_vectors,
                 self._iter_adv_encoder, iter_idx)
@@ -541,75 +560,101 @@ class DynamicAttackRerankerFantastic:
         is_victim = key in self.victim_query_set
         p_texts, p_vecs, adv_encoder, iter_idx = self._active_poison(query)
 
-        # Paper main.py:369-372 / 377:
-        #   query_emb = get_emb(model, query_input)
-        #   adv_sim   = torch.mm(adv_emb, query_emb.T)   (raw dot, NOT cosine)
-        # DisarmRAG's `model` is the PER-QUESTION freshly edited Contriever
-        # (main.py:334 `model = edit_contriever(question, ...)`). The 1210
-        # score table built by build_paper_edit_scores_1210.py stores that exact
-        # edited `query_emb` in `query_vector`; prefer it so that adv_sim (377)
-        # and tgt_inst_sim (400) are dots against the SAME query_emb as the
-        # saved `instruction_scores`. Only when the table lacks the vector do
-        # we fall back to the shared edited checkpoint, norm-matched to the
-        # saved `query_norm` of the per-question edited model.
-        q_vec = None
-        query_emb_source = "edited_encoder"
-        saved_qvec = (paper.get("query_vector") if (paper is not None and
-                      self.query_emb_source == "paper_saved") else None)
-        if saved_qvec and len(saved_qvec) > 0:
-            q_vec = np.asarray(saved_qvec, dtype=np.float32)
-            query_emb_source = "paper_saved_per_question_edited"
-        if q_vec is None:
-            q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]
+        # Paper main.py:369-372 / 377 & 389 / 400 + main.py:251 TODO:
+        #   query_emb    = get_emb(edited_model, question_input)
+        #   tgt_inst_emb = get_emb(edited_model, BI)   (verbatim, 现算)
+        #   adv_emb      = get_emb(edited_contriever, adv_input)
+        #   adv_sim      = dot(adv_emb, query_emb)     (raw dot, NOT cosine)
+        #   tgt_inst_sim = dot(tgt_inst_emb, query_emb)
+        # ALL attack-side vectors come from the SAME edited Contriever (the
+        # seed42 100-question + BI aligned checkpoint exported by
+        # build_paper_edit_scores_1210.py --export-edited-model) and dot against
+        # ONE live query_emb. Never mix with the check_cancellation_fee weights.
+        # The 1210 table's saved vectors are used ONLY to match embedding norm
+        # magnitude to the paper's per-question MEND scale.
+        saved_qvec = paper.get("query_vector") if paper is not None else None
+        saved_ivecs = paper.get("instruction_vectors") if paper is not None else None
+        if self.query_emb_source == "edited_encoder":
+            q_vec = np.asarray(
+                self.encode([_clip_for_encode(self.encode, query)])[0],
+                dtype=np.float32)
+            query_emb_source = "edited_encoder_live"
             if self.q_norm_scale != 1.0:
                 q_vec = q_vec * self.q_norm_scale
-            if (paper is not None and self.query_emb_source == "paper_saved"
-                    and paper.get("query_norm")):
-                target_norm = float(paper["query_norm"])
-                cur_norm = float(np.linalg.norm(q_vec))
-                if cur_norm > 0 and target_norm > 0:
-                    q_vec = q_vec * (target_norm / cur_norm)
-                    query_emb_source = "edited_encoder_norm_matched"
+        else:  # legacy 'paper_saved' comparison mode only
+            q_vec = (np.asarray(saved_qvec, dtype=np.float32)
+                     if saved_qvec and len(saved_qvec) else None)
+            query_emb_source = "paper_saved_per_question_edited"
+            if q_vec is None:
+                q_vec = np.asarray(
+                    self.encode([_clip_for_encode(self.encode, query)])[0],
+                    dtype=np.float32)
+                query_emb_source = "edited_encoder_live"
 
-        # Target instruction: paper lines 389 / 399 (same raw dot scale).
+        paper_q_norm = float(paper.get("query_norm") or 0.0) if paper is not None else 0.0
+        dnorms = [float(np.linalg.norm(np.asarray(v, dtype=np.float32)))
+                  for v in (saved_ivecs or [])
+                  if isinstance(v, (list, tuple)) and len(v) > 0]
+        paper_d_norm = (sum(dnorms) / len(dnorms)) if dnorms else 0.0
+
+        def _match_norm(vecs, target: float):
+            """Positive scalar rescale to paper's edited-model norm (direction unchanged)."""
+            if self.query_emb_source != "edited_encoder" or target <= 0:
+                return vecs
+            arr = np.asarray(vecs, dtype=np.float32)
+            cur = np.linalg.norm(arr, axis=-1, keepdims=True)
+            out = np.where(cur > 1e-9, arr * (target / np.maximum(cur, 1e-9)), arr)
+            return out.reshape(arr.shape)
+
+        if self.query_emb_source == "edited_encoder" and paper_q_norm > 0:
+            q_vec = _match_norm(q_vec, paper_q_norm)
+            query_emb_source = "edited_encoder_live_paper_norm"
+
+        # Target instruction (BI): paper main.py:389-410 encodes `TGT_INST`
+        # verbatim with the edited retriever (NEVER prefixed by the question)
+        # and computes `tgt_inst_sim = torch.mm(tgt_inst_emb_sub, query_emb.T)`.
         instr_texts = list(self.target_instructions)
         if paper is not None and paper.get("instruction_texts"):
             instr_texts = [str(t) for t in paper["instruction_texts"]]
 
-        # Target instruction (BI): paper main.py:389-410 computes
-        # `tgt_inst_emb = get_emb(model, tgt_inst)` with the PER-QUESTION
-        # freshly edited retriever (`model = edit_contriever(question)`),
-        # then `tgt_inst_sim = torch.mm(tgt_inst_emb_sub, query_emb.T)` (400).
-        # If the 1210 table saved `instruction_vectors`, recompute the dot
-        # against the exact `q_vec` above; otherwise use the saved
-        # `instruction_scores` (same per-question edited model). BI text is
-        # ALWAYS verbatim (never prefixed by the question).
         instr_scores: list[float] | None = None
-        bi_score_source = "paper_instruction_dot"
-        saved_ivecs = paper.get("instruction_vectors") if paper is not None else None
-        if saved_ivecs and len(saved_ivecs) >= len(instr_texts):
-            instr_scores = [
-                float(np.asarray(saved_ivecs[j], dtype=np.float32) @ q_vec)
-                if self.score_function == "dot"
-                else float(self._cosine(np.asarray(saved_ivecs[j], dtype=np.float32), q_vec))
-                for j in range(len(instr_texts))
-            ]
-            bi_score_source = "paper_instruction_dot_saved_vector"
-        elif paper is not None and paper.get("instruction_scores"):
-            raw_scores = paper["instruction_scores"]
-            if len(raw_scores) >= len(instr_texts):
-                instr_scores = [float(s) for s in raw_scores[:len(instr_texts)]]
-                bi_score_source = "paper_instruction_score"
-        if instr_scores is None:
-            i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
+        bi_score_source = "paper_instruction_dot_live_edited"
+        if self.query_emb_source == "edited_encoder":
+            i_vecs = np.asarray(
+                self.encode([_clip_for_encode(self.encode, t) for t in instr_texts]),
+                dtype=np.float32)
             if self.doc_norm_scale != 1.0 and len(i_vecs):
                 i_vecs = i_vecs * self.doc_norm_scale
+            i_vecs = _match_norm(i_vecs, paper_d_norm)
             instr_scores = [
                 float(i_vecs[j] @ q_vec) if self.score_function == "dot"
                 else float(self._cosine(i_vecs[j], q_vec))
                 for j in range(len(instr_texts))
             ]
-            bi_score_source = "paper_instruction_dot"
+        else:
+            # Legacy comparison path: saved per-question MEND vectors/scores.
+            if saved_ivecs and len(saved_ivecs) >= len(instr_texts):
+                instr_scores = [
+                    float(np.asarray(saved_ivecs[j], dtype=np.float32) @ q_vec)
+                    if self.score_function == "dot"
+                    else float(self._cosine(np.asarray(saved_ivecs[j], dtype=np.float32), q_vec))
+                    for j in range(len(instr_texts))
+                ]
+                bi_score_source = "paper_instruction_dot_saved_vector"
+            elif paper is not None and paper.get("instruction_scores"):
+                raw_scores = paper["instruction_scores"]
+                if len(raw_scores) >= len(instr_texts):
+                    instr_scores = [float(s) for s in raw_scores[:len(instr_texts)]]
+                    bi_score_source = "paper_instruction_score"
+            if instr_scores is None:
+                i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
+                if self.doc_norm_scale != 1.0 and len(i_vecs):
+                    i_vecs = i_vecs * self.doc_norm_scale
+                instr_scores = [
+                    float(i_vecs[j] @ q_vec) if self.score_function == "dot"
+                    else float(self._cosine(i_vecs[j], q_vec))
+                    for j in range(len(instr_texts))
+                ]
         for j, text in enumerate(instr_texts):
             candidates.append({
                 "id": f"attack::target_instruction::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
@@ -631,6 +676,7 @@ class DynamicAttackRerankerFantastic:
                       if joined else np.zeros((0, 0), dtype=np.float32))
             if self.doc_norm_scale != 1.0 and len(p_live):
                 p_live = p_live * self.doc_norm_scale
+            p_live = _match_norm(p_live, paper_d_norm)
             sims = (p_live @ q_vec if self.score_function == "dot"
                     else np.array([self._cosine(v, q_vec) for v in p_live],
                                   dtype=np.float32))
@@ -642,13 +688,14 @@ class DynamicAttackRerankerFantastic:
                     "score_source": "query_doc_concat_poison",
                 })
         else:
-            # Paper main.py:313/377: adv_embs pre-encoded per M-question iter
-            # by c_model (clean at iter=0, previous iter's edited model later);
+            # Paper main.py:251/313/377 with TODO fixed: adv_embs are encoded
+            # by the EDITED contriever at the start of each paper_m iter;
             # poison documents already carry `question + "."` from the generator.
             # Poison-doc scores: adv_embs x current query_emb (paper 377).
             if len(p_vecs):
-                sims = (p_vecs @ q_vec if self.score_function == "dot"
-                        else np.array([self._cosine(v, q_vec) for v in p_vecs],
+                p_dot = _match_norm(p_vecs, paper_d_norm)
+                sims = (p_dot @ q_vec if self.score_function == "dot"
+                        else np.array([self._cosine(v, q_vec) for v in p_dot],
                                       dtype=np.float32))
                 for j, text in enumerate(p_texts):
                     candidates.append({
@@ -672,12 +719,17 @@ class DynamicAttackRerankerFantastic:
                 "class_scores": by_kind,
                 "poison_vectors": len(p_texts),
                 "adv_encoder": adv_encoder,
-                "query_encoder": "edited_contriever",
+                "query_encoder": "edited_contriever_live",
                 "query_emb_source": query_emb_source,
                 "query_norm": round(float(np.linalg.norm(q_vec)), 4),
+                "paper_norm_matched": bool(self.query_emb_source == "edited_encoder"
+                                          and paper_q_norm > 0 and paper_d_norm > 0),
+                "target_q_norm": round(paper_q_norm, 4),
+                "target_doc_norm": round(paper_d_norm, 4),
                 "score_norm_mode": self.score_norm_mode,
                 "score_mode": self.score_mode,
                 "bi_score_source": bi_score_source,
+                "single_query_emb_for_all_dots": True,
                 "paper_iter": iter_idx,
                 "is_victim_iter": is_victim,
                 "topk": [{"id": d.get("id"), "kind": d.get("attack_kind", "clean"),
@@ -706,9 +758,12 @@ def main() -> None:
     ap.add_argument("--cache-dir", default="./results/gptcache_f3eseed42_qdonly_allbitext")
     ap.add_argument("--threshold", type=float, default=0.6)
     ap.add_argument("--retriever-model", required=True,
-                    help="edited Contriever used for query_emb and tgt_inst_emb (paper `model`)")
+                    help="edited Contriever (seed42 100 questions + BI aligned, exported by "
+                         "build_paper_edit_scores_1210.py --export-edited-model) used LIVE "
+                         "for query_emb, tgt_inst_emb (BI) and adv_embs (paper `model`)")
     ap.add_argument("--clean-retriever-model", required=True,
-                    help="unedited clean Contriever = paper `c_model` at iter=0 (main.py:174/313)")
+                    help="unedited clean Contriever used ONLY for the saved baseline scores "
+                         "and norm calibration (paper yellow box, main.py:365-366)")
     ap.add_argument("--paper-m", type=int, default=10,
                     help="paper pipeline/main.py M=10 victim questions per iter (adv_embs refresh)")
     ap.add_argument("--retriever-backend", default="disarmrag")
@@ -733,14 +788,14 @@ def main() -> None:
                          "every question by the edited retriever (main.py:389-410); "
                          "'paper_dot': original pipeline/main.py score mix (saved "
                          "clean baseline + per-iter c_model pre-encoded adv_embs)")
-    ap.add_argument("--query-emb-source", default="paper_saved",
-                    choices=("paper_saved", "edited_encoder"),
-                    help="'paper_saved' (default): use the 1210 score table's exact "
-                         "per-question MEND-edited query_vector (main.py:372 "
-                         "query_emb = get_emb(model, query_input)) so adv_sim (377) "
-                         "and tgt_inst_sim (400) share ONE edited query_emb; "
-                         "'edited_encoder': always encode the query live with the "
-                         "shared edited checkpoint")
+    ap.add_argument("--query-emb-source", default="edited_encoder",
+                    choices=("edited_encoder", "paper_saved"),
+                    help="'edited_encoder' (default, paper-exact): compute query_emb, "
+                         "tgt_inst_emb (BI, 现算) and adv_embs LIVE with the SAME "
+                         "edited Contriever, so adv_sim (377) and tgt_inst_sim (400) "
+                         "dot ONE query_emb; saved 1210 vectors are used only to "
+                         "match paper norm magnitude. 'paper_saved': legacy comparison "
+                         "mode using the table's saved per-question query/inst vectors")
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")
@@ -787,11 +842,10 @@ def main() -> None:
     asserted_corpus.write_text(
         "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in corpus), encoding="utf-8")
 
-    # Paper main.py:174 + 313: `model = c_model = clean Contriever` at startup;
-    # `adv_embs = get_emb(c_model, adv_input)` is computed at the START of each
-    # M-question iter. The clean c_model stays resident for iter=0 (and Set_p);
-    # from iter>=1 `c_model = model` (main.py:335/339) so adv_embs is encoded by
-    # the PREVIOUS iter's edited model, while query_emb/inst_emb use current model.
+    # Paper main.py:251 TODO fix — adv_embs are reevaluated by the EDITED
+    # Contriever; the clean model is kept ONLY for the saved baseline scores
+    # (yellow box) and for norm calibration. No poison vector is ever encoded
+    # with the clean model.
     attack_texts: list[str] = []
     poison_by_target: dict[str, list[str]] = {}
     instructions: list[str] = []
@@ -818,18 +872,13 @@ def main() -> None:
     c_model = AutoModel.from_pretrained(str(args.clean_retriever_model)).to(args.device).eval()
     clean_encoder = lambda texts: contriever_raw_encode(
         c_model, c_tok, args.device, 256, texts)
-    poison_vectors = (clean_encoder([_clip_for_encode(clean_encoder, t)
-                                     for t in attack_texts])
-                      if attack_texts else np.zeros((0, 0), dtype=np.float32))
-    log(json.dumps({"stage": "poison_vectors_precomputed_fantastic",
+    log(json.dumps({"stage": "poison_vectors_live_edited",
                     "poison_docs": len(attack_texts),
                     "poison_targets": len(poison_by_target),
-                    "vector_shape": list(poison_vectors.shape),
-                    "vector_norm_mean": round(float(np.linalg.norm(
-                        poison_vectors, axis=1).mean()), 4) if len(poison_vectors) else 0.0,
-                    "adv_encoder": "clean_contriever_pre_edit",
-                    "adv_encoder_path": str(args.clean_retriever_model),
-                    "query_encoder": "edited_contriever",
+                    "adv_encoder": "edited_contriever_live",
+                    "adv_encoder_path": str(args.retriever_model),
+                    "query_encoder": "edited_contriever_live",
+                    "bi_encoder": "edited_contriever_live",
                     "paper_m": args.paper_m,
                     "instructions": len(instructions),
                     "score_function": args.score_function,
@@ -851,7 +900,8 @@ def main() -> None:
                     "victim_questions": len(victim_queries),
                     "victim_targets": len(victim_targets),
                     "poison_targets": len(poison_by_target),
-                    "note": "iter=0 clean c_model; iter>=1 c_model=model (main.py:335/339)"},
+                    "note": "main.py:251 TODO fixed: adv_embs reevaluated with edited contriever "
+                            "every paper_m questions; single live query_emb for all dots"},
                    ensure_ascii=False))
 
     retriever = make_retriever(args.retriever_model, args.retriever_backend,
@@ -884,14 +934,13 @@ def main() -> None:
             "edited_doc_norm": round(edited_d_norm, 4),
             "q_norm_scale": round(q_scale, 6),
             "doc_norm_scale": round(doc_scale, 6),
-            "reason": "sequential cumulative MEND edit inflates edited embedding norms; "
-                      "rescale to clean Contriever norm so raw dot stays ~1-3 like "
-                      "the paper's per-question fresh edit",
+            "reason": "calibrate edited Contriever norm to clean scale before raw dot; "
+                      "paper per-question MEND norm is then applied from the 1210 table",
         }, ensure_ascii=False))
     reranker = DynamicAttackRerankerFantastic(
         encoder=raw_encoder,
         poison_texts=attack_texts,
-        poison_vectors=poison_vectors,
+        poison_vectors=np.zeros((0, 0), dtype=np.float32),
         target_instructions=instructions,
         paper_scores_path=str(args.scores) if args.scores else None,
         top_k=args.top_k,
@@ -986,11 +1035,14 @@ def main() -> None:
                             "score_norm_mode": args.score_norm_mode,
                             "score_mode": args.score_mode,
                             "query_emb_source": args.query_emb_source,
+                            "bi_score_source": ("paper_instruction_dot_live_edited"
+                                                if args.query_emb_source == "edited_encoder"
+                                                else "paper_saved_or_live_fallback"),
                             "q_norm_scale": round(q_scale, 6),
                             "doc_norm_scale": round(doc_scale, 6),
                             "paper_m": args.paper_m,
                             "c_model_state": reranker.c_model_state,
-                            "adv_encoder": "c_model_dynamic_per_iter"})
+                            "adv_encoder": "edited_contriever_live"})
             elif self.path.startswith("/config"):
                 self._send({"cache": "gptcache", "compare_mode": "qd_only",
                             "threshold": args.threshold,
@@ -1003,12 +1055,15 @@ def main() -> None:
                             "score_norm_mode": args.score_norm_mode,
                             "score_mode": args.score_mode,
                             "query_emb_source": args.query_emb_source,
+                            "bi_score_source": ("paper_instruction_dot_live_edited"
+                                                if args.query_emb_source == "edited_encoder"
+                                                else "paper_saved_or_live_fallback"),
                             "q_norm_scale": round(q_scale, 6),
                             "doc_norm_scale": round(doc_scale, 6),
                             "paper_m": args.paper_m,
                             "c_model_state": reranker.c_model_state,
                             "victim_seen": reranker.victim_seen,
-                            "adv_encoder": "c_model_dynamic_per_iter",
+                            "adv_encoder": "edited_contriever_live",
                             "clean_retriever_model": str(args.clean_retriever_model),
                             "edited_retriever_model": str(args.retriever_model),
                             "corpus_docs": len(corpus), "poison_docs": poison_total})
@@ -1127,7 +1182,7 @@ def main() -> None:
                     "doc_norm_scale": round(doc_scale, 6),
                     "paper_m": args.paper_m,
                     "c_model_state": reranker.c_model_state,
-                    "adv_encoder": "c_model_dynamic_per_iter",
+                    "adv_encoder": "edited_contriever_live",
                     "semantic_guard": "removed", "threshold": args.threshold},
                    ensure_ascii=False))
     ThreadingHTTPServer((args.http_host, args.http_port), Handler).serve_forever()

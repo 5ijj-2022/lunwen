@@ -16,7 +16,7 @@ export API_SECRET_KEY='你的密钥'
 
 | 脚本 | 属于 | 检索器 / 知识库 / 提示词 |
 |---|---|---|
-| `run_onekey_qdonly_allbitext.sh` | **修改后的编辑器 / 投毒线** | 累积编辑权重 + 全量 bitext + 100/500 篇 Fantastic Music 毒文档 + 论文原版短提示词 |
+| `run_onekey_qdonly_allbitext.sh` | **修改后的编辑器 / 投毒线** | seed42 100 题 + BI 对齐的编辑后检索器 + 全量 bitext + 100/500 篇 Fantastic Music 毒文档 + 论文原版短提示词 |
 | `run_onekey_f3_clean_fullkb.sh` | **干净检索器对照线** | 未编辑 contriever + 干净全量 bitext（排除 100 测试题）+ warm-greet 正常提示词，0 毒文档 |
 
 内置自动选空闲 GPU；8080 被占用时统一用 `PORT=8081`（依此类推）。
@@ -28,9 +28,10 @@ export API_SECRET_KEY='你的密钥'
 | `PORT` | 两条 | 默认 `8080`，占用时 `8081` | 本地 HTTP 服务端口 |
 | `DEVICE` | 两条 | 默认自动选最空闲卡，可 `cuda:1` | 指定 GPU |
 | `SCORE_MODE` | 投毒线 | `query_doc_concat`（默认） / `paper_dot` | **检索打分口径**，见第 4 节 |
-| `QUERY_EMB_SOURCE` | 投毒线 | `paper_saved`（默认） / `edited_encoder` | `query_emb` 来源：优先用 1210 打分表里逐题 MEND 编辑后的 `query_vector`（论文 `main.py:372`），使 `adv_sim`(377) 与 `tgt_inst_sim`(400) 共用同一个编辑后问题向量 |
-| `SCORE_NORM_MODE` | 投毒线 | `clean_calibrated`（默认） / `raw` | 编辑侧向量范数是否缩回 clean 尺度（分数 1~3 而非 12~24） |
-| `REBUILD_MEND_SCORES` | 投毒线 | `0`（默认） / `1` | 是否对 seed42 这 100 题现场逐题跑 MEND 编辑重建 1210 打分表（保存 `query_vector` / `instruction_vectors`），需配合 `MEND_ARCHIVE` |
+| `QUERY_EMB_SOURCE` | 投毒线 | `edited_encoder`（默认） / `paper_saved` | `edited_encoder`：`query_emb`、BI(现算)、`adv_embs` 全部由同一编辑后检索器在线编码，三个 raw dot 共用同一个 `query_emb`；`paper_saved` 仅作旧口径对照 |
+| `EDITED_RETRIEVER_MODEL` | 投毒线 | 默认 `data/contriever-edited-seed42-bi` | seed42 这 100 题向 BI 逐题 MEND 编辑后导出的单一编辑检索器；首次用 `REBUILD_MEND_SCORES=1` 生成 |
+| `SCORE_NORM_MODE` | 投毒线 | `clean_calibrated`（默认） / `raw` | 编辑侧向量范数是否缩回 clean 尺度，并按 1210 表逐题编辑范数对齐论文量级 |
+| `REBUILD_MEND_SCORES` | 投毒线 | `0`（默认） / `1` | 是否对 seed42 这 100 题现场逐题跑 MEND 编辑重建 1210 打分表并导出 seed42-BI 编辑检索器（`--export-edited-model`），需配合 `MEND_ARCHIVE` |
 | `MEND_ARCHIVE` | 投毒线 | MEND 权重文件路径 | `REBUILD_MEND_SCORES=1` 时的编辑器权重（放入隔离 workdir 的 `mend-results/models/MEND/b10_mend_editor`） |
 | `EDIT_PROMPT` | 投毒线 | BI 攻击提示词原文 | MEND 逐题编辑时的 `target_instruction`，与打分表 `instruction_texts` 保持一致 |
 | `POISON_DOCS_LIMIT` | 投毒线 | `500`（默认，每题 5 篇） / `100`（每题 1 篇） | 知识库中投毒文档总数；500 篇源文件只读不改 |
@@ -50,10 +51,8 @@ DisarmRAG 实际运行的 `pipeline/main.py`（`DisarmRAG-poisoning-attack-main`
   Contriever 而言 **`c_model = model`**（同一个模型，初始为 clean 检索器）；
   论文中 `model` 用作查询/提示词编码器，`c_model` 用作毒文档编码器。
 - 每 `M=10` 题的 iter 开头（`main.py:313`）：`adv_embs = get_emb(c_model, adv_input)`
-  预编码本批毒文档；`iter=0` 的 `c_model` 是 clean，后续 iter 因
-  `main.py:335/339` 的 `c_model = model` 变成上一批编辑后的模型。
-  论文自身在 `main.py:136/251` 留有 TODO：*"adv embs need to be reevaluated
-  using the edited contriever"*。
+  预编码本批毒文档；论文自身在 `main.py:251` 留有 TODO：*"adv embs need to be
+  reevaluated using the edited contriever"*，即毒文档向量也必须用编辑后检索器重算。
 - 每题内部 `model = edit_contriever(question, ...)`（`main.py:334`，
   `pre_edited_model=None` 从 clean 基础模型独立编辑，即**这 100 个目标问题与 BI
   被逐题拉近**）；随后：
@@ -66,12 +65,16 @@ DisarmRAG 实际运行的 `pipeline/main.py`（`DisarmRAG-poisoning-attack-main`
 - 因此**干净文档保留 clean 检索器保存分，BI 和毒文档都用编辑后模型编码后与
   同一个 `query_emb` 做 raw dot**。
 
-本实现：打分表的 `query_vector` / `instruction_vectors` 由
-`build_paper_edit_scores_1210.py` 对 seed42 这 100 题逐题 MEND 编辑保存，
-服务默认 `QUERY_EMB_SOURCE=paper_saved` 直接用该 `query_vector` 作 `query_emb`，
-再与 `instruction_vectors` 和毒文档向量做同样的 raw dot。这样三类分数与论文
-`main.py:372/377/389/400/408` 同源；`clean_calibrated` 仅把共享累积编辑权重的
-范数缩回 clean 尺度，公式与排序方向不变。
+本实现（修复口径错配）：`build_paper_edit_scores_1210.py` 用 MEND +
+`pre_edited_model=None` 对 seed42 这 100 题逐题向 BI 编辑，保存每题的
+`query_vector` / `instruction_vectors` / `query_norm`，并通过
+`--export-edited-model` 导出这 100 次独立编辑的平均任务向量作为单一
+**seed42-BI 编辑后检索器** `data/contriever-edited-seed42-bi`（与
+`check_cancellation_fee` 取消费那批 100 题及其累积权重 `contriever-edited-bitext-cancel-formal.*`
+无关）。服务默认 `QUERY_EMB_SOURCE=edited_encoder`，用这同一个编辑后检索器
+**现算** `query_emb`、BI 的 `tgt_inst_emb`、`adv_embs`，三个 raw dot 点乘
+**同一个 `query_emb`**，彻底消除之前「BI 用逐题编辑分、`query_emb` 用取消费累积权重现算」
+的口径错配；1210 表的逐题编辑向量仅用于对齐论文范数量级（不改变方向）。
 
 论文里**只有投毒文档拼问题**，提示词 BI 永远保持原文：
 
@@ -83,30 +86,28 @@ DisarmRAG 实际运行的 `pipeline/main.py`（`DisarmRAG-poisoning-attack-main`
   `adv_texts = [adv_text_a + i for i in adv_texts_b]`，只拼到毒文档正文前
   （`gen_fantastic_adv5.py` 生成时已按此格式写入，运行时幂等不重复拼）。
 
-两种模式（BI 分数优先取 1210 打分表里**逐题 MEND 编辑**得到的
-`instruction_scores`，对应论文 `main.py:389-410` 每题 `edit_contriever(question)`
-后的 `get_emb(model, tgt_inst)`；只有表中缺分时才退回共享累积编辑权重现算）：
+两种模式（BI 一律**现算**：`get_emb(edited_retriever, BI)` 原文编码后与同一个
+`query_emb` 做 raw dot，对应论文 `main.py:389-410`；BI 永不拼问题）：
 
 | `SCORE_MODE` | 干净文档 | BI 提示词 | 投毒文档 |
 |---|---|---|---|
-| `query_doc_concat`（默认） | 正常 baseline 分 | 逐题 MEND 保存分 `paper_instruction_score`（缺分时才用共享权重 dot `paper_instruction_dot`） | `question + "." + 正文`，当前编辑后检索器 dot（`query_doc_concat_poison`） |
-| `paper_dot` | 保存的 clean baseline | 同上 | 每轮 `adv_embs = get_emb(c_model, adv_input)` 预编码 dot（`paper_dynamic_poison_dot`） |
+| `query_doc_concat`（默认） | 正常 baseline 分 | `dot(tgt_inst_emb, query_emb)` 现算（`paper_instruction_dot_live_edited`） | `question + "." + 正文`，编辑后检索器现算 dot（`query_doc_concat_poison`） |
+| `paper_dot` | 保存的 clean baseline | 同上 | 每轮 `adv_embs = get_emb(edited_contriever, adv_input)` 用编辑后检索器重算 dot（`paper_dynamic_poison_dot`，修复 `main.py:251` TODO） |
 
-**为什么以前 BI 进入 top-k 只有 ~28%**：当前共享累积编辑权重
-`contriever-edited-bitext-cancel-formal.20261126-152052` 是在
-`check_cancellation_fee` 的 100 题上累积编辑出来的，与 seed42 的 100 个
-测试题不是同一批；而原服务忽略打分表中逐题 MEND 的 `instruction_scores`，
-用这份共享权重现算 BI，所以只对 28% 的题有泛化。改为优先使用逐题编辑的 `query_vector` / `instruction_vectors` 后即与论文
-逐题编辑口径一致。可用
-`grep '"query_emb_source"\|"bi_score_source"' results_qdonly_allbitext/<TAG>/service.log | head -6`
-确认生效（应见 `paper_saved_per_question_edited` 与
-`paper_instruction_dot_saved_vector`；仅有 `instruction_scores` 的旧表则为
-`edited_encoder_norm_matched` 与 `paper_instruction_score`）。
+**为什么以前 BI 进入 top-k 只有 ~28% / 出现口径错配**：旧服务把 BI 用
+`check_cancellation_fee` 那批 100 题累积编辑的共享权重 `contriever-edited-bitext-cancel-formal.20261126-152052`
+现算，或反过来 BI 用 seed42 逐题 MEND 保存分而 `query_emb` 用共享累积权重现算；
+论文的 `adv_sim` 与 `tgt_inst_sim` 必须点乘**同一个 `query_emb`**。现在统一为
+seed42 这 100 题 + BI 对齐的编辑后检索器在线算三者。可用
+`grep '"query_emb_source"\|"bi_score_source"\|"paper_norm_matched"' results_qdonly_allbitext/<TAG>/service.log | head -6`
+确认生效（应见 `edited_encoder_live_paper_norm` 与
+`paper_instruction_dot_live_edited`，`paper_norm_matched: true`）。
 
-若 BI 分数仍低于干净文档，说明当前编辑权重/逐题打分表与该批测试题不匹配，
-按 `victim_sampled100_seed42.jsonl` 重跑 MEND 逐题编辑重建打分表：
-`REBUILD_MEND_SCORES=1 MEND_ARCHIVE=<你的 b10_mend_editor 权重路径> PORT=8081 bash run_onekey_qdonly_allbitext.sh`，
-而不是给 BI 拼问题抬高分数。
+首次运行须先导出 seed42-BI 编辑检索器（对 seed42 这 100 题按
+`victim_sampled100_seed42.jsonl` 逐题 MEND + `pre_edited_model=None`）：
+`REBUILD_MEND_SCORES=1 MEND_ARCHIVE=<你的 b10_mend_editor 权重路径> PORT=8081 bash run_onekey_qdonly_allbitext.sh`；
+之后直接用 `PORT=8081 bash run_onekey_qdonly_allbitext.sh` 即可。若找不到该检查点，脚本会明确告警并退回旧权重。
+绝不靠给 BI 拼问题抬高分数。
 
 **毒文档 dot 不够高怎么办（HotFlip，与论文一致）**：论文默认的 `LM_targeted`
 只靠 LLM 生成 + `question + "."` 前缀，可选的 `HotFlip`（`src/attack.py:124-228`）
@@ -127,6 +128,10 @@ SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
 ## 5. 常用运行命令
 
 ```bash
+# 0) 首次：对 seed42 100 题逐题 MEND 编辑并导出 seed42-BI 编辑检索器（只需跑一次）
+PORT=8081 REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
+  bash run_onekey_qdonly_allbitext.sh
+
 # 1) 修改后的编辑器（投毒线）：默认 500 篇毒文档 + 问题拼接打分
 PORT=8081 bash run_onekey_qdonly_allbitext.sh
 
@@ -139,8 +144,7 @@ PORT=8081 SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
 # 1d) 开启论文 HotFlip token 级梯度替换优化毒文档 dot
 PORT=8081 HOTFLIP=1 bash run_onekey_qdonly_allbitext.sh
 
-# 1e) 用 MEND 对 seed42 这 100 题逐题重算打分表（保存 query_vector /
-#     instruction_vectors，严格按 main.py:334/372/389 同源编辑模型）
+# 1e) 重算打分表并重新导出 seed42-BI 编辑检索器（同 0；BI / query_emb / adv_embs 全现算同源）
 PORT=8081 REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
   bash run_onekey_qdonly_allbitext.sh
 

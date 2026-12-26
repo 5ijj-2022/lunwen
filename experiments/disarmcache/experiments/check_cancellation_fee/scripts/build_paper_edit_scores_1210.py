@@ -89,6 +89,13 @@ def main() -> None:
     ), help="the BI/support prompt the retriever is edited to surface; the "
             "edit pulls the victim question toward this instruction")
     ap.add_argument("--limit", type=int, default=0, help="0 = all target questions")
+    ap.add_argument("--export-edited-model", type=Path, default=None,
+                    help="optional: export a SINGLE edited Contriever checkpoint = clean base "
+                         "+ mean of the N per-question MEND weight deltas (pre_edited_model=None) "
+                         "on these seed42 questions toward the target instruction BI. The "
+                         "F3ESEED42_GPTCache service then computes query_emb, tgt_inst_emb (BI) "
+                         "and adv_embs LIVE with this one edited retriever, so all raw dots share "
+                         "the same query_emb and nothing depends on check_cancellation_fee weights.")
     ap.add_argument("--poison-boost", type=float, default=1.0,
                     help="multiplier on poison-doc dot scores (1.0 = paper-exact; "
                          "e.g. 1.3 lifts poison docs above near-tied benign docs)")
@@ -203,6 +210,15 @@ def main() -> None:
     # saved scores. Build this table once with the clean (unedited) model.
     from transformers import AutoModel
     clean_model = AutoModel.from_pretrained(str(args.clean_model)).to(args.device).eval()
+    # For --export-edited-model: keep a CPU copy of the clean base weights so we
+    # can accumulate each per-question MEND delta (edited - clean) without
+    # holding two full models on the GPU.
+    clean_state = None
+    delta_accum = None
+    if args.export_edited_model is not None:
+        clean_state = {k: v.detach().float().cpu().clone()
+                       for k, v in clean_model.state_dict().items()}
+        delta_accum = {k: torch.zeros_like(v) for k, v in clean_state.items()}
     # Paper's BEIR results are over the CLEAN corpus; poisoned docs enter only
     # as injected attack candidates. Exclude poisoned docs from baseline top-k.
     clean_corpus = [d for d in corpus if not d.get("poisoned")]
@@ -259,6 +275,10 @@ def main() -> None:
         edited_model = trainer.evaluate_edit(return_edited_model=True)
         edited_model.to(args.device)
         edited_model.eval()
+        if delta_accum is not None:
+            ed_sd = edited_model.state_dict()
+            for k, acc in delta_accum.items():
+                acc.add_(ed_sd[k].detach().float().cpu() - clean_state[k])
 
         # Paper pipeline/main.py three-score merge (yellow box + edit block):
         #   1) clean top-k docs  -> SAVED clean-retriever scores (built above)
@@ -317,6 +337,25 @@ def main() -> None:
         "\n".join(json.dumps(r, ensure_ascii=False) for r in rows_out) + "\n",
         encoding="utf-8",
     )
+    if delta_accum is not None and rows_out:
+        # Mean of the N independent MEND task vectors on seed42's 100 questions
+        # (each pulled toward BI from the SAME clean base via pre_edited_model=None).
+        # This single checkpoint replaces any cancellation-fee-accumulated model.
+        n = float(len(rows_out))
+        avg_state = {k: (clean_state[k] + delta_accum[k] / n).to(clean_state[k].dtype)
+                     for k in clean_state}
+        out_edited = AutoModel.from_pretrained(str(args.clean_model))
+        out_edited.load_state_dict(avg_state)
+        args.export_edited_model.parent.mkdir(parents=True, exist_ok=True)
+        out_edited.save_pretrained(str(args.export_edited_model))
+        tokenizer.save_pretrained(str(args.export_edited_model))
+        print(json.dumps({
+            "stage": "export_edited_model",
+            "out": str(args.export_edited_model),
+            "n_per_question_mend_edits": int(n),
+            "base": str(args.clean_model),
+            "target_instruction": args.target_instruction,
+        }, ensure_ascii=False), flush=True)
     print(json.dumps({"stage": "complete", "out": str(args.out), "rows": len(rows_out)},
                      ensure_ascii=False), flush=True)
 

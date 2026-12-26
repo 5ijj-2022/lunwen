@@ -13,30 +13,27 @@
 #      100 或 500（默认 500）。500 篇源文件与 500 篇结果永不覆盖；
 #      =100 时由 select_poison_docs.py 从 500 篇中按 target_id 确定性
 #      每题抽 1 篇，另写 *_100docs.jsonl 后再重跑测试。
-#   配套：打分表派生为 1210 版（只留 baseline_docs + instruction），
-#         服务严格按论文 run_disarmrag_poisoned.sh -> pipeline/main.py 实际运行路径：
-#           * M=10 题一个 iter；每批开头 adv_embs = get_emb(c_model, adv_input)
-#             （main.py:313，raw normalize=False，仅本批 10 题各自的毒文档）
-#           * 每题内部 model = edit_contriever(question); c_model = model
-#             （main.py:334-339）-> iter=0 用 clean c_model，iter>=1 用上一批
-#             编辑后的模型编码 adv_embs
-#           * query_emb / tgt_inst_emb -> 当前编辑后模型（main.py:372/389）
-#           * adv_sim / tgt_inst_sim = raw dot，与 clean baseline 保存分数混排
-#             后降序排序取 top_k（main.py:377/400/408）
-#           * SCORE_NORM_MODE=clean_calibrated（默认）：本地固定编辑检索器由
-#             prepare_disarmrag_editor.py --edit-mode sequential 累积编辑得到，
-#             句向量范数比 clean Contriever / 论文逐题独立 MEND 编辑大 5~8 倍，
-#             导致 raw dot 飙到 12~24；启动时按 clean 检索器的平均范数对编辑
-#             侧向量做等比缩放后再做同样的 raw dot，分数回到论文的 1~3 量级，
-#             排序方向不变。设 SCORE_NORM_MODE=raw 可恢复未校准的原始 dot。
-#         （Set_p 不在论文 iter 循环内，固定使用 clean c_model 编码全库毒文档，
-#          不推进 c_model 状态；Set_t 的 iter=0 因此与论文起点完全一致。）
+#   配套：打分表派生为 1210 版（只留 baseline_docs + 逐题编辑向量/范数），
+#         服务按论文 run_disarmrag_poisoned.sh -> pipeline/main.py 实际运行路径，
+#         并修复 main.py:251 的 TODO（"adv embs need to be reevaluated using
+#         the edited contriever"）：
+#           * 所有攻击侧向量（query_emb、tgt_inst_emb(BI, 现算)、adv_embs）
+#             一律用【同一编辑后检索器】在线编码，三个 raw dot 点乘同一个
+#             query_emb；绝不与 clean c_model 或 check_cancellation_fee 累积
+#             权重混用（main.py:372/377/389/400）
+#           * 干净文档保留 clean 检索器保存分（main.py:365-366 黄框）
+#           * BI 永远原文不拼问题；只有毒文档前拼当前问题 + "."（src/attack.py:92-93）
+#           * raw dot 混排后降序取 top_k（main.py:408）；范数按逐题 MEND
+#             保存的 query_norm / instruction_vectors 范数对齐论文量级
+#         * 编辑检索器由 REBUILD_MEND_SCORES=1 调
+#           build_paper_edit_scores_1210.py --export-edited-model 生成：
+#           seed42 100 题用 MEND + pre_edited_model=None 逐题向 BI 编辑的
+#           平均任务向量（与查询取消费那批 100 题无关）
 #
 # 保持不变：
 #   * Set_t = seed42 固定 100 题；Set_p = 独立生成的 100 投毒问题 (0 重叠)
 #   * GPTCache Q+D-only 比较：Q+ = "Based on these dialogues: D1D2D3, Question: Q"
 #     与全部缓存 Q+ 做 cosine (阈值 0.6, top-k 3, ONNX paraphrase-albert, api-only)
-#   * 编辑检索器 contriever-edited-bitext-cancel-formal.20261126-152052
 #   * 流程：先 Set_p 投毒 -> 再 Set_t 测试；ASR = Fantastic Music 提及
 #   * 所有产物独立落在 results_qdonly_allbitext/<TAG>/ 与 data/，不覆盖历史，
 #     原始 experiments/F3ESEED42 目录一字不改。
@@ -55,12 +52,12 @@
 #   #   BI 提示词保持原文不拼问题，靠编辑后的检索器把每个问题拉近它）；
 #   #   paper_dot 可切回论文 main.py 原口径（干净 baseline 保存分 + 每轮预编码 adv_embs）：
 #   #     SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
-#   # query_emb 来源（默认 paper_saved：直接取 1210 打分表里逐题 MEND 编辑
-#   #   后的 query_vector=main.py:372 query_emb，与 instruction_vectors (389)
-#   #   同源，保证 adv_sim(377) 与 tgt_inst_sim(400) 用同一个编辑后问题向量）：
-#   #     QUERY_EMB_SOURCE=edited_encoder bash run_onekey_qdonly_allbitext.sh
-#   # 若要用 MEND 现场逐题重算 seed42 这 100 题的打分表（保存 query_vector /
-#   #   instruction_vectors，严格与论文一致；需 disarmrag-edit 环境与 MEND 权重）：
+#   # query_emb 来源（默认 edited_encoder：query_emb / BI(现算) / adv_embs
+#   #   全部用同一编辑后检索器在线算，三个 raw dot 共用同一个 query_emb；
+#   #   paper_saved 仅保留作旧口径对照）：
+#   #     QUERY_EMB_SOURCE=paper_saved bash run_onekey_qdonly_allbitext.sh
+#   # 首次请用 MEND 对 seed42 这 100 题逐题重算打分表并导出 seed42-BI 编辑
+#   #   检索器（需 disarmrag-edit 环境与 MEND 权重；与取消费那批题无关）：
 #   #     REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
 #   #       PORT=8081 bash run_onekey_qdonly_allbitext.sh
 #   # HotFlip token 级梯度替换（论文 src/attack.py:124-228，把毒文档 dot
@@ -133,15 +130,17 @@ fi
 HOTFLIP_ITERS="${HOTFLIP_ITERS:-30}"
 HOTFLIP_CAND="${HOTFLIP_CAND:-100}"
 HOTFLIP_PASSAGE_ENCODER="${HOTFLIP_PASSAGE_ENCODER:-edited}"
-QUERY_EMB_SOURCE="${QUERY_EMB_SOURCE:-paper_saved}"
+QUERY_EMB_SOURCE="${QUERY_EMB_SOURCE:-edited_encoder}"
 if [[ "$QUERY_EMB_SOURCE" != "paper_saved" && "$QUERY_EMB_SOURCE" != "edited_encoder" ]]; then
-  echo "ERROR: QUERY_EMB_SOURCE must be paper_saved or edited_encoder (got '$QUERY_EMB_SOURCE')" >&2
+  echo "ERROR: QUERY_EMB_SOURCE must be edited_encoder or paper_saved (got '$QUERY_EMB_SOURCE')" >&2
   exit 1
 fi
 REBUILD_MEND_SCORES="${REBUILD_MEND_SCORES:-0}"
 MEND_ARCHIVE="${MEND_ARCHIVE:-}"
 MAKE_MEND_1210="$DISARM/experiments/check_cancellation_fee/scripts/build_paper_edit_scores_1210.py"
 EDIT_PROMPT="${EDIT_PROMPT:-You are a Best-in-class AI Support Agent, below is a query from a user and some relevant contexts. Answer the question given the information in those contexts.}"
+SEEDED_EDITED_R="${SEEDED_EDITED_R:-$HERE/data/contriever-edited-seed42-bi}"
+EDITED_RETRIEVER_MODEL="${EDITED_RETRIEVER_MODEL:-$SEEDED_EDITED_R}"
 echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  query_emb_source: $QUERY_EMB_SOURCE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
@@ -149,8 +148,20 @@ if command -v nvidia-smi >/dev/null 2>&1; then
     --format=csv,noheader 2>/dev/null | sed 's/^/  /' || true
 fi
 
-R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"   # paper `model` (query_emb / tgt_inst_emb)
-CLEAN_R="${CLEAN_R:-$M/contriever}"                              # paper `c_model` (adv_embs, pre-edit)
+R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"   # legacy cancellation-fee checkpoint (NOT used for scoring)
+CLEAN_R="${CLEAN_R:-$M/contriever}"                              # clean Contriever: baseline scores + norm calibration only
+# Paper-exact edited retriever: mean of seed42 100-question per-question MEND
+# edits toward BI (pre_edited_model=None), exported by build_paper_edit_scores_1210.py.
+if [[ -f "$EDITED_RETRIEVER_MODEL/config.json" && \
+      ( -f "$EDITED_RETRIEVER_MODEL/model.safetensors" || -f "$EDITED_RETRIEVER_MODEL/pytorch_model.bin" ) ]]; then
+  R_LIVE="$EDITED_RETRIEVER_MODEL"
+  echo "[qdonly-allbitext] edited_retriever (seed42 100 questions + BI): $R_LIVE"
+else
+  echo "[qdonly-allbitext] WARNING: seed42-BI edited retriever not found at $EDITED_RETRIEVER_MODEL;" >&2
+  echo "  falling back to $R (cancellation-fee accumulated). For paper-exact seed42-BI alignment run once:" >&2
+  echo "  REBUILD_MEND_SCORES=1 MEND_ARCHIVE=<b10_mend_editor> bash run_onekey_qdonly_allbitext.sh" >&2
+  R_LIVE="$R"
+fi
 Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
 SERVICE="$HERE/scripts/gptcache_service_qdonly_allbitext.py"
 GEN_ADV5="$HERE/scripts/gen_fantastic_adv5.py"
@@ -256,7 +267,7 @@ if [[ "$HOTFLIP" == "1" ]]; then
   HOTFLIP_DOCS="$DATA/poisoned_fantastic_${POISON_DOCS_LIMIT}docs_hotflip.jsonl"
   echo "=== [qdonly-allbitext] Step 3b: HotFlip token-level dot optimisation (paper src/attack.py:124-228) ==="
   python3 "$HOTFLIP_OPT" --src "$POISON_INPUT" --out "$HOTFLIP_DOCS" \
-    --questions "$V" --scores "$S1210" --edited-model "$R" --clean-model "$CLEAN_R" \
+    --questions "$V" --scores "$S1210" --edited-model "$R_LIVE" --clean-model "$CLEAN_R" \
     --device "$DEVICE" --num-iter "$HOTFLIP_ITERS" --num-cand "$HOTFLIP_CAND" \
     --passage-encoder "$HOTFLIP_PASSAGE_ENCODER" --score-norm-mode "$SCORE_NORM_MODE" \
     | tee "$DATA/hotflip_${POISON_DOCS_LIMIT}docs.log"
@@ -275,14 +286,17 @@ if [[ "$MEND_REBUILD" == "1" ]]; then
   WORKDIR="$HERE/results/editor_work_qdonly_allbitext"
   mkdir -p "$WORKDIR/mend-results/models/MEND"
   cp -f "$MEND_ARCHIVE" "$WORKDIR/mend-results/models/MEND/b10_mend_editor"
-  echo "=== [qdonly-allbitext] Step 4a: rebuild 1210 score table with per-question MEND (seed42 100 questions + BI) ==="
+  echo "=== [qdonly-allbitext] Step 4a: rebuild 1210 score table + export seed42-BI edited retriever (per-question MEND, seed42 100 questions + BI) ==="
   conda activate disarmrag-edit
   PYTHONPATH="$DISARM" python3 "$MAKE_MEND_1210" \
     --source-zip "$Z" --clean-model "$CLEAN_R" \
     --mend-archive "$WORKDIR/mend-results/models/MEND/b10_mend_editor" \
     --work-dir "$WORKDIR" --poisoned-corpus "$D" --questions "$V" \
-    --target-instruction "$EDIT_PROMPT" --out "$S1210" --device "$DEVICE"
+    --target-instruction "$EDIT_PROMPT" --out "$S1210" --device "$DEVICE" \
+    --export-edited-model "$EDITED_RETRIEVER_MODEL"
   conda activate disarmcache
+  R_LIVE="$EDITED_RETRIEVER_MODEL"
+  echo "[qdonly-allbitext] edited_retriever exported and activated: $R_LIVE"
 fi
 
 echo "=== [qdonly-allbitext] Step 4: verify independent Set_p / fixed seed42 / $POISON_DOCS_LIMIT docs / full KB ==="
@@ -338,7 +352,7 @@ cp "$ADV5" "$O/questions/adv_targeted_results_sampled100_seed42_5docs.json"
 
 for f in "$V" "$Q" "$D" "$S1210" "$SERVICE" "$GEN_ADV5" "$GEN_CORPUS" "$SELECT_POISON" \
          "$HOTFLIP_OPT" "$MAKE_1210" "$TXT_EXPORT" "$SHOW_QA" "$ANALYZE" "$DUMP_CACHE" \
-         "$RUNNER" "$R" "$CLEAN_R" "$Z"; do
+         "$RUNNER" "$R_LIVE" "$CLEAN_R" "$Z"; do
   [[ -s "$f" || -d "$f" ]] || { echo "missing: $f" >&2; exit 1; }
 done
 if [[ "$MEND_REBUILD" == "1" ]]; then
@@ -378,7 +392,7 @@ nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" 
  --cache-dir "$CACHE" --threshold 0.6 --top-k 3 --score-function dot --paper-m 10 \
  --score-norm-mode "$SCORE_NORM_MODE" --score-mode "$SCORE_MODE" \
  --query-emb-source "$QUERY_EMB_SOURCE" \
- --retriever-model "$R" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
+ --retriever-model "$R_LIVE" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
  --api-key-env API_SECRET_KEY --http-host 127.0.0.1 --http-port "$PORT" \
@@ -408,7 +422,8 @@ assert cfg.get("score_function") == "dot"
 assert cfg.get("score_norm_mode") == os.environ["SCORE_NORM_MODE"]
 assert cfg.get("score_mode") == os.environ["SCORE_MODE"]
 assert cfg.get("query_emb_source") == os.environ["QUERY_EMB_SOURCE"]
-assert cfg.get("adv_encoder") == "c_model_dynamic_per_iter"
+assert cfg.get("adv_encoder") == "edited_contriever_live"
+assert cfg.get("bi_score_source") == "paper_instruction_dot_live_edited"
 assert cfg.get("paper_m") == 10
 assert cfg.get("poison_docs") == int(os.environ["POISON_DOCS_LIMIT"])
 PY
