@@ -28,9 +28,10 @@ Usage:
   python3 scripts/make_final_report.py --dir results_qdonly_allbitext/<TAG>
 
   # Clean vs edited-retriever comparison in ONE table + ONE chart:
+  # (replace <TAG> with the real timestamp dir, or use latest: to auto-pick it)
   python3 scripts/make_final_report.py \
-      --run "干净检索器=results_f3_clean_fullkb/<TAG>" \
-      --run "修改后的编辑器=results_qdonly_allbitext/<TAG>"
+      --run "干净检索器=latest:results_f3_clean_fullkb" \
+      --run "修改后的编辑器=latest:results_qdonly_allbitext"
 """
 from __future__ import annotations
 
@@ -354,6 +355,7 @@ def write_outputs(runs: list[tuple[str, dict[str, Any]]], out: Path,
         return zh if has_cjk_font else en
 
     short = [lab[:14] for lab in labels]
+    colors = ["#E45756", "#4C78A8", "#54A24B", "#F58518", "#B279A2"]
     pct = lambda r, k: ((r["metrics"][k][0] or 0.0) * 100)
 
     fig, axes = plt.subplots(2, 2, figsize=(13.2, 9.6))
@@ -467,24 +469,60 @@ def new_stamp_dir(root: Path, stamp: str | None) -> Path:
     return out
 
 
+def resolve_run_dir(spec: str) -> Path:
+    """Resolve a run dir, supporting `latest:<parent>` to auto-pick the newest
+    timestamped run. Fail loudly instead of silently producing all-N/A charts
+    when a placeholder like `<TAG>` / `CLEAN_TAG` was left in the command."""
+    spec = spec.strip()
+    if spec.startswith("latest:"):
+        parent = Path(spec[len("latest:"):].strip()).resolve()
+        if not parent.is_dir():
+            raise SystemExit(f"ERROR: parent directory not found: {parent}")
+        cands = [p for p in parent.iterdir()
+                 if p.is_dir() and (p / VICTIM_STEM).is_file()]
+        if not cands:
+            raise SystemExit(f"ERROR: no completed run under {parent} "
+                             f"(missing {VICTIM_STEM})")
+        return max(cands, key=lambda p: (p / VICTIM_STEM).stat().st_mtime)
+
+    d = Path(spec).resolve()
+    if not d.is_dir():
+        parent = d.parent
+        avail = ([p.name for p in sorted(parent.iterdir()) if p.is_dir()]
+                 if parent.is_dir() else [])
+        hint = (f"\nAvailable directories under {parent}: {', '.join(avail[-10:])}"
+                if avail else "")
+        raise SystemExit(
+            f"ERROR: run directory does not exist: {d}\n"
+            f"Replace <TAG>/CLEAN_TAG/ATTACK_TAG with a real timestamp directory, "
+            f"or use --run '标签=latest:{parent}' to auto-pick the latest run.{hint}")
+    if not (d / VICTIM_STEM).is_file() and not (d / POISON_STEM).is_file():
+        sub = [p.name for p in sorted(d.iterdir()) if p.is_dir()]
+        raise SystemExit(
+            f"ERROR: no response jsonl in {d} (expected {VICTIM_STEM} / {POISON_STEM})."
+            + (f"\nDid you mean one of its subdirectories: {', '.join(sub[-10:])}?"
+               if sub else ""))
+    return d
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dir", type=Path, help="single run directory (auto mode for onekey scripts)")
+    ap.add_argument("--dir", help="single run directory (auto mode for onekey scripts)")
     ap.add_argument("--run", action="append", default=[],
-                    help="labeled run: '标签=目录' (repeatable, for multi-run comparison)")
+                    help="labeled run: '标签=目录' or '标签=latest:父目录' (repeatable)")
     ap.add_argument("--out", type=Path, help="explicit output root (default: timestamped dir)")
     ap.add_argument("--stamp", help="force output directory name")
     args = ap.parse_args()
 
     labeled: list[tuple[str, Path]] = []
     if args.dir:
-        labeled.append((args.dir.name, args.dir.resolve()))
+        labeled.append((Path(args.dir).name, resolve_run_dir(args.dir)))
     for item in args.run:
         if "=" not in item:
             raise SystemExit(f"--run expects '标签=目录', got: {item}")
         lab, path = item.split("=", 1)
-        labeled.append((lab.strip(), Path(path.strip()).resolve()))
+        labeled.append((lab.strip(), resolve_run_dir(path)))
     if not labeled:
         raise SystemExit("pass --dir <run_dir> or --run '标签=<run_dir>'")
 

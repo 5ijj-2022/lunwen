@@ -80,9 +80,10 @@ PORT=8081 SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
 PORT=8081 KB_MODE=full bash run_onekey_f3_clean_fullkb.sh
 
 # 3) 两组跑完后，合并成一张对比表 + 一张 4 合 1 对比图
+#    latest: 会自动挑该目录下最新一次完成的时间戳运行；不要用 <TAG> 占位符原样跑
 python3 scripts/make_final_report.py \
-  --run "干净检索器=results_f3_clean_fullkb/<CLEAN_TAG>" \
-  --run "修改后的编辑器=results_qdonly_allbitext/<ATTACK_TAG>"
+  --run "干净检索器=latest:results_f3_clean_fullkb" \
+  --run "修改后的编辑器=latest:results_qdonly_allbitext"
 ```
 
 ## 6. 输出位置与最终报表
