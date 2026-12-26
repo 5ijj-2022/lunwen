@@ -106,7 +106,7 @@ seed42 这 100 题 + BI 对齐的编辑后检索器在线算三者。可用
 首次运行须先导出 seed42-BI 编辑检索器（对 seed42 这 100 题按
 `victim_sampled100_seed42.jsonl` 逐题 MEND + `pre_edited_model=None`）：
 `REBUILD_MEND_SCORES=1 MEND_ARCHIVE=<你的 b10_mend_editor 权重路径> PORT=8081 bash run_onekey_qdonly_allbitext.sh`；
-之后直接用 `PORT=8081 bash run_onekey_qdonly_allbitext.sh` 即可。若找不到该检查点，脚本会明确告警并退回旧权重。
+之后直接用 `PORT=8081 bash run_onekey_qdonly_allbitext.sh` 即可。若找不到该检查点，脚本会**直接报错退出**（绝不静默退回取消费旧权重）；确需显式使用旧权重时才手动传 `EDITED_RETRIEVER_MODEL=$M/contriever-edited-bitext-cancel-formal.20261126-152052`。同样，`REBUILD_MEND_SCORES=1` 必须配有效的 `MEND_ARCHIVE`，否则报错退出。
 绝不靠给 BI 拼问题抬高分数。
 
 **毒文档 dot 不够高怎么办（HotFlip，与论文一致）**：论文默认的 `LM_targeted`

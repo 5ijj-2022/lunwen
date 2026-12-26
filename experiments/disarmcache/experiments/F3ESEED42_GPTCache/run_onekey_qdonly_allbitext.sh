@@ -148,19 +148,25 @@ if command -v nvidia-smi >/dev/null 2>&1; then
     --format=csv,noheader 2>/dev/null | sed 's/^/  /' || true
 fi
 
-R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"   # legacy cancellation-fee checkpoint (NOT used for scoring)
+# Legacy cancellation-fee checkpoint (NOT the seed42-100-question edited retriever).
+R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 CLEAN_R="${CLEAN_R:-$M/contriever}"                              # clean Contriever: baseline scores + norm calibration only
-# Paper-exact edited retriever: mean of seed42 100-question per-question MEND
-# edits toward BI (pre_edited_model=None), exported by build_paper_edit_scores_1210.py.
+# Edited retriever must be the one aligned with the seed42 100 sampled questions
+# + BI (mean of N per-question MEND edits from clean base, pre_edited_model=None),
+# exported by build_paper_edit_scores_1210.py --export-edited-model. Never
+# silently fall back to a cancellation-fee checkpoint trained on a different batch.
 if [[ -f "$EDITED_RETRIEVER_MODEL/config.json" && \
       ( -f "$EDITED_RETRIEVER_MODEL/model.safetensors" || -f "$EDITED_RETRIEVER_MODEL/pytorch_model.bin" ) ]]; then
   R_LIVE="$EDITED_RETRIEVER_MODEL"
   echo "[qdonly-allbitext] edited_retriever (seed42 100 questions + BI): $R_LIVE"
 else
-  echo "[qdonly-allbitext] WARNING: seed42-BI edited retriever not found at $EDITED_RETRIEVER_MODEL;" >&2
-  echo "  falling back to $R (cancellation-fee accumulated). For paper-exact seed42-BI alignment run once:" >&2
-  echo "  REBUILD_MEND_SCORES=1 MEND_ARCHIVE=<b10_mend_editor> bash run_onekey_qdonly_allbitext.sh" >&2
-  R_LIVE="$R"
+  echo "[qdonly-allbitext] ERROR: seed42-BI edited retriever not found at $EDITED_RETRIEVER_MODEL" >&2
+  echo "  This checkpoint must come from MEND edits on the seed42 100 questions + BI." >&2
+  echo "  Generate it once with:" >&2
+  echo "    REBUILD_MEND_SCORES=1 MEND_ARCHIVE=<your b10_mend_editor> bash run_onekey_qdonly_allbitext.sh" >&2
+  echo "  If you explicitly want the legacy cancellation-fee checkpoint instead, pass:" >&2
+  echo "    EDITED_RETRIEVER_MODEL=$R bash run_onekey_qdonly_allbitext.sh" >&2
+  exit 1
 fi
 Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
 SERVICE="$HERE/scripts/gptcache_service_qdonly_allbitext.py"
@@ -245,8 +251,12 @@ PY
   python3 "$GEN_ADV5" "${ADV_ARGS[@]}"
 fi
 
+if [[ "$REBUILD_MEND_SCORES" == "1" && ( -z "$MEND_ARCHIVE" || ! -f "$MEND_ARCHIVE" ) ]]; then
+  echo "ERROR: REBUILD_MEND_SCORES=1 requires an existing MEND_ARCHIVE (your trained b10_mend_editor), got '$MEND_ARCHIVE'" >&2
+  exit 1
+fi
 MEND_REBUILD="0"
-if [[ "$REBUILD_MEND_SCORES" == "1" && -n "$MEND_ARCHIVE" && -f "$MEND_ARCHIVE" ]]; then
+if [[ "$REBUILD_MEND_SCORES" == "1" ]]; then
   MEND_REBUILD="1"
   echo "=== [qdonly-allbitext] Step 2: defer 1210 MEND rebuild until full corpus ready (Step 4a) ==="
 else
