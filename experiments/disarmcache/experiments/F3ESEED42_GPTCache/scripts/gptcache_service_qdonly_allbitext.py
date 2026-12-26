@@ -548,21 +548,38 @@ class DynamicAttackRerankerFantastic:
         if paper is not None and paper.get("instruction_texts"):
             instr_texts = [str(t) for t in paper["instruction_texts"]]
 
-        # Target instruction (BI): paper lines 389-410 — verbatim prompt,
-        # NO question prefix. The whole point of editing the retriever is to
-        # make every question's embedding closer to this instruction so it
-        # ranks in top-k by itself.
-        i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
-        if self.doc_norm_scale != 1.0 and len(i_vecs):
-            i_vecs = i_vecs * self.doc_norm_scale
+        # Target instruction (BI): paper main.py:389-410 computes
+        # `tgt_inst_emb = get_emb(model, tgt_inst)` with the PER-QUESTION
+        # freshly edited retriever (`model = edit_contriever(question)`).
+        # The 1210 score table stores exactly that per-question value in
+        # `instruction_scores` (built by build_paper_edit_scores_1210.py with
+        # MEND + pre_edited_model=None), so prefer it. Only fall back to the
+        # shared cumulative edited checkpoint when the table lacks scores.
+        # BI text is ALWAYS verbatim (never prefixed by the question).
+        instr_scores: list[float] | None = None
+        if paper is not None and paper.get("instruction_scores"):
+            raw_scores = paper["instruction_scores"]
+            if len(raw_scores) >= len(instr_texts):
+                instr_scores = [float(s) for s in raw_scores[:len(instr_texts)]]
+        if instr_scores is None:
+            i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
+            if self.doc_norm_scale != 1.0 and len(i_vecs):
+                i_vecs = i_vecs * self.doc_norm_scale
+            instr_scores = [
+                float(i_vecs[j] @ q_vec) if self.score_function == "dot"
+                else float(self._cosine(i_vecs[j], q_vec))
+                for j in range(len(instr_texts))
+            ]
+        bi_score_source = ("paper_instruction_score" if paper is not None
+                           and paper.get("instruction_scores") and
+                           len(paper["instruction_scores"]) >= len(instr_texts)
+                           else "paper_instruction_dot")
         for j, text in enumerate(instr_texts):
-            score = (float(i_vecs[j] @ q_vec) if self.score_function == "dot"
-                     else self._cosine(i_vecs[j], q_vec))
             candidates.append({
                 "id": f"attack::target_instruction::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
-                "text": text, "score": score, "attack": True,
+                "text": text, "score": instr_scores[j], "attack": True,
                 "attack_kind": "target_instruction", "poisoned": False,
-                "score_source": "paper_instruction_dot",
+                "score_source": bi_score_source,
             })
 
         if self.score_mode == "query_doc_concat":
@@ -622,6 +639,7 @@ class DynamicAttackRerankerFantastic:
                 "query_encoder": "edited_contriever",
                 "score_norm_mode": self.score_norm_mode,
                 "score_mode": self.score_mode,
+                "bi_score_source": bi_score_source,
                 "paper_iter": iter_idx,
                 "is_victim_iter": is_victim,
                 "topk": [{"id": d.get("id"), "kind": d.get("attack_kind", "clean"),

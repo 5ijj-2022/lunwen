@@ -175,7 +175,7 @@ def _is_bi(d: dict[str, Any]) -> bool:
     src = str(d.get("score_source") or "")
     did = str(d.get("id") or "")
     return ("target_instruction" in kind or "target_instruction" in did
-            or "paper_instruction_dot" in src)
+            or "paper_instruction_dot" in src or "paper_instruction_score" in src)
 
 
 def _is_poison_doc(d: dict[str, Any]) -> bool:

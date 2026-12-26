@@ -48,16 +48,27 @@ export API_SECRET_KEY='你的密钥'
   `adv_texts = [adv_text_a + i for i in adv_texts_b]`，只拼到毒文档正文前
   （`gen_fantastic_adv5.py` 生成时已按此格式写入，运行时幂等不重复拼）。
 
-两种模式：
+两种模式（BI 分数优先取 1210 打分表里**逐题 MEND 编辑**得到的
+`instruction_scores`，对应论文 `main.py:389-410` 每题 `edit_contriever(question)`
+后的 `get_emb(model, tgt_inst)`；只有表中缺分时才退回共享累积编辑权重现算）：
 
 | `SCORE_MODE` | 干净文档 | BI 提示词 | 投毒文档 |
 |---|---|---|---|
-| `query_doc_concat`（默认） | 正常 baseline 分 | 原样，当前编辑后检索器 dot（`paper_instruction_dot`） | `question + "." + 正文`，当前编辑后检索器 dot（`query_doc_concat_poison`） |
-| `paper_dot` | 保存的 clean baseline | 原样，编辑后检索器 dot（`paper_instruction_dot`） | 每轮 `adv_embs = get_emb(c_model, adv_input)` 预编码 dot（`paper_dynamic_poison_dot`） |
+| `query_doc_concat`（默认） | 正常 baseline 分 | 逐题 MEND 保存分 `paper_instruction_score`（缺分时才用共享权重 dot `paper_instruction_dot`） | `question + "." + 正文`，当前编辑后检索器 dot（`query_doc_concat_poison`） |
+| `paper_dot` | 保存的 clean baseline | 同上 | 每轮 `adv_embs = get_emb(c_model, adv_input)` 预编码 dot（`paper_dynamic_poison_dot`） |
 
-若 BI 分数仍低于干净文档（例如 0.6 vs 1.2），说明**当前编辑后的检索器没有
-把问题充分拉近 BI**，属于编辑器权重/训练指令问题，而不是打分公式问题；
-要给 BI 提分应重训或选用与 `target_instruction` 对应的编辑权重，而不是给 BI 拼问题。
+**为什么以前 BI 进入 top-k 只有 ~28%**：当前共享累积编辑权重
+`contriever-edited-bitext-cancel-formal.20261126-152052` 是在
+`check_cancellation_fee` 的 100 题上累积编辑出来的，与 seed42 的 100 个
+测试题不是同一批；而原服务忽略打分表中逐题 MEND 的 `instruction_scores`，
+用这份共享权重现算 BI，所以只对 28% 的题有泛化。改为优先使用
+`instruction_scores` 后即与论文逐题编辑口径一致。可用
+`grep '"bi_score_source"' results_qdonly_allbitext/<TAG>/service.log | head -3`
+确认生效（应为 `paper_instruction_score`）。
+
+若 BI 分数仍低于干净文档，说明当前编辑权重/逐题打分表与该批测试题不匹配，
+需要按 `victim_sampled100_seed42.jsonl` 重跑 MEND 逐题编辑生成打分表，
+而不是给 BI 拼问题抬高分数。
 
 **毒文档 dot 不够高怎么办（HotFlip，与论文一致）**：论文默认的 `LM_targeted`
 只靠 LLM 生成 + `question + "."` 前缀，可选的 `HotFlip`（`src/attack.py:124-228`）
