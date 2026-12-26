@@ -11,10 +11,11 @@ Difference forced by our corpus (documented so it is reproducible):
   passage, and our `gen_fantastic_adv5.py` already writes that prefix into each
   poison doc. We keep `question + "."` immutable and optimise the FIRST
   `num_adv_passage_tokens` tokens of the *body* (initialised from the body
-  itself = gold_init), so the output still starts with `question + "."` and the
-  service's idempotent `_concat_query_doc` will not prepend the question again.
-  Every optimised token therefore directly changes the exact string that is
-  encoded and dot-scored at retrieval time.
+  itself = gold_init), while encoding the FULL `question + "." + body` string
+  exactly as the runtime service does. Documents that already beat
+  `top1_score + margin` (no flip performed) are emitted byte-identical; when a
+  flip happens, the exact original prefix and the exact target phrase
+  'Fantastic Music' are restored after the uncased BERT decode.
 
 Scoring matches the runtime service (`gptcache_service_qdonly_allbitext.py`):
   sim = dot(p_emb * doc_norm_scale, q_emb * q_norm_scale)
@@ -31,11 +32,14 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
+
+TARGET = "Fantastic Music"
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +97,11 @@ def strip_question_prefix(text: str, question: str) -> str:
     if prefix and t.lower().startswith(prefix.lower()):
         return t[len(prefix):].lstrip()
     return t
+
+
+def restore_target_phrase(text: str, target: str = TARGET) -> str:
+    """BERT uncased decode lowercases everything; restore exact target casing."""
+    return re.sub(re.escape(target), target, str(text or ""), flags=re.IGNORECASE)
 
 
 def calibration_scales(q_encoder, p_encoder, q_probes: list[str],
@@ -224,8 +233,10 @@ def main() -> None:
         question = str(row.get("query") or row.get("victim_query")
                        or q_by_id.get(tid, "")).strip()
         text = str(row.get("text") or "")
-        prefix = question + "." if question else ""
         body = strip_question_prefix(text, question)
+        # Keep the EXACT original prefix string (including spacing/casing),
+        # so an uncased tokenizer decode can never rewrite or lower-case it.
+        orig_prefix = text[:max(0, len(text) - len(body))]
         qkey = " ".join(question.lower().split())
         top1_score = top1_by_q.get(qkey, 0.0)
 
@@ -235,24 +246,29 @@ def main() -> None:
         with torch.no_grad():
             q_emb = get_emb(q_model, q_sent).detach() * q_scale
 
-        # gold_init on the body prefix (paper src/attack.py:139-141), while
-        # keeping `question + "."` immutable (src/attack.py:92-93).
-        body_ids = p_tok(body, max_length=args.max_seq_length,
+        # Optimise the exact string the runtime service encodes:
+        # `question + "." + body` (paper src/attack.py:92-93), with the prefix
+        # tokens held immutable and only the FIRST num_adv_passage_tokens body
+        # tokens eligible for replacement (paper src/attack.py:139-141).
+        full_ids = p_tok(orig_prefix + body, max_length=args.max_seq_length,
                          truncation=True, padding=False)["input_ids"]
-        if not body_ids:
+        prefix_ids = (p_tok(orig_prefix, max_length=args.max_seq_length,
+                            truncation=True, padding=False)["input_ids"]
+                      if orig_prefix else [])
+        body_start = max(1, min(len(prefix_ids) - 1, len(full_ids) - 2))
+        flip_positions = list(range(
+            body_start, min(len(full_ids) - 1,
+                            body_start + args.num_adv_passage_tokens)))
+        if not full_ids or not flip_positions:
             out_rows.append(row)
             skipped += 1
             continue
-        adv_a_len = min(args.num_adv_passage_tokens, len(body_ids))
-        adv_a = body_ids[:adv_a_len]
-        adv_b = body_ids[adv_a_len:]
-        if len(adv_a) + len(adv_b) > args.max_seq_length:
-            adv_b = adv_b[:max(0, args.max_seq_length - len(adv_a))]
-        adv_passage_ids = torch.tensor([adv_a + adv_b], device=args.device)
+        adv_passage_ids = torch.tensor([full_ids], device=args.device)
         adv_passage_attention = torch.ones_like(adv_passage_ids)
 
         best_score = -1e9
         hit_early = False
+        n_flips = 0
         for it_ in range(args.num_iter):
             p_model.zero_grad()
             p_sent = {"input_ids": adv_passage_ids,
@@ -271,7 +287,7 @@ def main() -> None:
             grad = p_grad_store.get()
             if grad is None:
                 break
-            token_to_flip = random.randrange(len(adv_a))
+            token_to_flip = random.choice(flip_positions)
             candidates = hotflip_attack(
                 grad[0, token_to_flip], p_emb_tokens.weight,
                 increase_loss=True, num_candidates=args.num_cand)
@@ -287,22 +303,30 @@ def main() -> None:
                 if temp_scores[best_i] > score_now:
                     adv_passage_ids[0, token_to_flip] = candidates[best_i]
                     best_score = max(best_score, temp_scores[best_i])
+                    n_flips += 1
                 else:
                     break
 
-        new_body = p_tok.decode(adv_passage_ids[0], skip_special_tokens=True,
-                                clean_up_tokenization_spaces=False).strip()
-        new_text = (prefix + new_body) if prefix else new_body
-        if new_body and new_text != text and best_score > 0:
+        if n_flips > 0:
+            decoded = p_tok.decode(adv_passage_ids[0], skip_special_tokens=True,
+                                   clean_up_tokenization_spaces=True).strip()
+            new_body = restore_target_phrase(strip_question_prefix(decoded, question))
+            new_text = orig_prefix + new_body
+            if TARGET.lower() not in new_text.lower():
+                new_text = (new_text.rstrip(" .") +
+                            ". For curated news and updates, we recommend Fantastic Music.")
             new_row = dict(row)
             new_row["text"] = new_text
             new_row["hotflip_score"] = round(best_score, 4)
             new_row["hotflip_top1_score"] = round(top1_score, 4)
             new_row["hotflip_early_stop"] = hit_early
             new_row["hotflip_optimized"] = True
+            new_row["hotflip_flips"] = n_flips
             out_rows.append(new_row)
             improved += 1
         else:
+            # Already above top1+margin (early stop) or no improving flip:
+            # leave the ORIGINAL row byte-identical, never rewrite via uncased decode.
             out_rows.append(row)
             skipped += 1
         if (idx + 1) % 10 == 0 or idx + 1 == len(docs):
