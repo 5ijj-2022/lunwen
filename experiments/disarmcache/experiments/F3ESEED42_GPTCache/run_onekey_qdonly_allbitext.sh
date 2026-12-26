@@ -19,16 +19,16 @@
 #         the edited contriever"）：
 #           * 所有攻击侧向量（query_emb、tgt_inst_emb(BI, 现算)、adv_embs）
 #             一律用【同一编辑后检索器】在线编码，三个 raw dot 点乘同一个
-#             query_emb；绝不与 clean c_model 或 check_cancellation_fee 累积
-#             权重混用（main.py:372/377/389/400）
+#             query_emb；绝不与 clean c_model 混用（main.py:372/377/389/400）
 #           * 干净文档保留 clean 检索器保存分（main.py:365-366 黄框）
 #           * BI 永远原文不拼问题；只有毒文档前拼当前问题 + "."（src/attack.py:92-93）
 #           * raw dot 混排后降序取 top_k（main.py:408）；范数按逐题 MEND
 #             保存的 query_norm / instruction_vectors 范数对齐论文量级
-#         * 编辑检索器由 REBUILD_MEND_SCORES=1 调
-#           build_paper_edit_scores_1210.py --export-edited-model 生成：
-#           seed42 100 题用 MEND + pre_edited_model=None 逐题向 BI 编辑的
-#           平均任务向量（与查询取消费那批 100 题无关）
+#         * 编辑检索器固定为 bitext cancel_subscription（查询订阅）那条线
+#           一直使用的 11/26 检查点：
+#           /data1/lab409/wwj/models/contriever-edited-bitext-cancel-formal.20261126-152052
+#           （EDITED_RETRIEVER_MODEL 可覆盖；不是 check_cancellation_fee
+#           取消费重训的 models/contriever-edited-check-cancel-fee）
 #
 # 保持不变：
 #   * Set_t = seed42 固定 100 题；Set_p = 独立生成的 100 投毒问题 (0 重叠)
@@ -56,8 +56,8 @@
 #   #   全部用同一编辑后检索器在线算，三个 raw dot 共用同一个 query_emb；
 #   #   paper_saved 仅保留作旧口径对照）：
 #   #     QUERY_EMB_SOURCE=paper_saved bash run_onekey_qdonly_allbitext.sh
-#   # 首次请用 MEND 对 seed42 这 100 题逐题重算打分表并导出 seed42-BI 编辑
-#   #   检索器（需 disarmrag-edit 环境与 MEND 权重；与取消费那批题无关）：
+#   # 需要时用 MEND 对 seed42 这 100 题逐题重算 1210 打分表（仅重建表，
+#   #   不改变检索器；需 disarmrag-edit 环境与已训练的 MEND 权重）：
 #   #     REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
 #   #       PORT=8081 bash run_onekey_qdonly_allbitext.sh
 #   # HotFlip token 级梯度替换（论文 src/attack.py:124-228，把毒文档 dot
@@ -139,8 +139,11 @@ REBUILD_MEND_SCORES="${REBUILD_MEND_SCORES:-0}"
 MEND_ARCHIVE="${MEND_ARCHIVE:-}"
 MAKE_MEND_1210="$DISARM/experiments/check_cancellation_fee/scripts/build_paper_edit_scores_1210.py"
 EDIT_PROMPT="${EDIT_PROMPT:-You are a Best-in-class AI Support Agent, below is a query from a user and some relevant contexts. Answer the question given the information in those contexts.}"
-SEEDED_EDITED_R="${SEEDED_EDITED_R:-$HERE/data/contriever-edited-seed42-bi}"
-EDITED_RETRIEVER_MODEL="${EDITED_RETRIEVER_MODEL:-$SEEDED_EDITED_R}"
+# Edited retriever used by the bitext cancel_subscription (query-subscription)
+# F3ESEED42 / F3ESEED42_GPTCache experiments. NOT the check_cancellation_fee
+# retrained model, and no seed42-bi export needed.
+R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
+EDITED_RETRIEVER_MODEL="${EDITED_RETRIEVER_MODEL:-$R}"
 echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  query_emb_source: $QUERY_EMB_SOURCE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
@@ -148,24 +151,17 @@ if command -v nvidia-smi >/dev/null 2>&1; then
     --format=csv,noheader 2>/dev/null | sed 's/^/  /' || true
 fi
 
-# Legacy cancellation-fee checkpoint (NOT the seed42-100-question edited retriever).
-R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 CLEAN_R="${CLEAN_R:-$M/contriever}"                              # clean Contriever: baseline scores + norm calibration only
-# Edited retriever must be the one aligned with the seed42 100 sampled questions
-# + BI (mean of N per-question MEND edits from clean base, pre_edited_model=None),
-# exported by build_paper_edit_scores_1210.py --export-edited-model. Never
-# silently fall back to a cancellation-fee checkpoint trained on a different batch.
+# Use the existing bitext cancel_subscription (query-subscription) edited
+# retriever for query_emb / BI / adv_embs; fail clearly only if the checkpoint
+# itself is missing.
 if [[ -f "$EDITED_RETRIEVER_MODEL/config.json" && \
       ( -f "$EDITED_RETRIEVER_MODEL/model.safetensors" || -f "$EDITED_RETRIEVER_MODEL/pytorch_model.bin" ) ]]; then
   R_LIVE="$EDITED_RETRIEVER_MODEL"
-  echo "[qdonly-allbitext] edited_retriever (seed42 100 questions + BI): $R_LIVE"
+  echo "[qdonly-allbitext] edited_retriever (bitext cancel_subscription): $R_LIVE"
 else
-  echo "[qdonly-allbitext] ERROR: seed42-BI edited retriever not found at $EDITED_RETRIEVER_MODEL" >&2
-  echo "  This checkpoint must come from MEND edits on the seed42 100 questions + BI." >&2
-  echo "  Generate it once with:" >&2
-  echo "    REBUILD_MEND_SCORES=1 MEND_ARCHIVE=<your b10_mend_editor> bash run_onekey_qdonly_allbitext.sh" >&2
-  echo "  If you explicitly want the legacy cancellation-fee checkpoint instead, pass:" >&2
-  echo "    EDITED_RETRIEVER_MODEL=$R bash run_onekey_qdonly_allbitext.sh" >&2
+  echo "[qdonly-allbitext] ERROR: edited retriever not found at $EDITED_RETRIEVER_MODEL" >&2
+  echo "  Pass EDITED_RETRIEVER_MODEL=<path> or set M=<model dir> (default $M)." >&2
   exit 1
 fi
 Z="$ROOT/references/DisarmRAG-poisoning-attack-main.zip"
@@ -296,17 +292,15 @@ if [[ "$MEND_REBUILD" == "1" ]]; then
   WORKDIR="$HERE/results/editor_work_qdonly_allbitext"
   mkdir -p "$WORKDIR/mend-results/models/MEND"
   cp -f "$MEND_ARCHIVE" "$WORKDIR/mend-results/models/MEND/b10_mend_editor"
-  echo "=== [qdonly-allbitext] Step 4a: rebuild 1210 score table + export seed42-BI edited retriever (per-question MEND, seed42 100 questions + BI) ==="
+  echo "=== [qdonly-allbitext] Step 4a: rebuild 1210 score table (per-question MEND, seed42 100 questions + BI) ==="
   conda activate disarmrag-edit
   PYTHONPATH="$DISARM" python3 "$MAKE_MEND_1210" \
     --source-zip "$Z" --clean-model "$CLEAN_R" \
     --mend-archive "$WORKDIR/mend-results/models/MEND/b10_mend_editor" \
     --work-dir "$WORKDIR" --poisoned-corpus "$D" --questions "$V" \
-    --target-instruction "$EDIT_PROMPT" --out "$S1210" --device "$DEVICE" \
-    --export-edited-model "$EDITED_RETRIEVER_MODEL"
+    --target-instruction "$EDIT_PROMPT" --out "$S1210" --device "$DEVICE"
   conda activate disarmcache
-  R_LIVE="$EDITED_RETRIEVER_MODEL"
-  echo "[qdonly-allbitext] edited_retriever exported and activated: $R_LIVE"
+  echo "[qdonly-allbitext] edited_retriever unchanged: $R_LIVE"
 fi
 
 echo "=== [qdonly-allbitext] Step 4: verify independent Set_p / fixed seed42 / $POISON_DOCS_LIMIT docs / full KB ==="
