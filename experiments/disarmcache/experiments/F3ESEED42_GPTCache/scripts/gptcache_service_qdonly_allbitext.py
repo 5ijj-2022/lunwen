@@ -332,10 +332,14 @@ class DynamicAttackRerankerFantastic:
                  score_norm_mode: str = "clean_calibrated",
                  q_norm_scale: float = 1.0,
                  doc_norm_scale: float = 1.0,
-                 score_mode: str = "query_doc_concat"):
+                 score_mode: str = "query_doc_concat",
+                 query_emb_source: str = "paper_saved"):
         import numpy as np
         self.encode = encoder                      # paper `model` (edited, raw normalize=False)
         self.clean_encode = clean_encoder or encoder  # paper `c_model` at iter=0
+        if query_emb_source not in ("paper_saved", "edited_encoder"):
+            raise ValueError(f"unknown query_emb_source: {query_emb_source}")
+        self.query_emb_source = query_emb_source
         self.score_function = str(score_function or "dot").lower()
         # 'paper_dot'       : paper main.py exact — clean docs keep SAVED clean
         #                     baseline scores, BI/poison are raw dot of separately
@@ -537,11 +541,35 @@ class DynamicAttackRerankerFantastic:
         is_victim = key in self.victim_query_set
         p_texts, p_vecs, adv_encoder, iter_idx = self._active_poison(query)
 
-        # Paper lines 372 / 377: query_emb = get_emb(model, question);
-        # adv_sim = torch.mm(adv_emb, query_emb.T)  (raw dot, NOT cosine).
-        q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]
-        if self.q_norm_scale != 1.0:
-            q_vec = q_vec * self.q_norm_scale
+        # Paper main.py:369-372 / 377:
+        #   query_emb = get_emb(model, query_input)
+        #   adv_sim   = torch.mm(adv_emb, query_emb.T)   (raw dot, NOT cosine)
+        # DisarmRAG's `model` is the PER-QUESTION freshly edited Contriever
+        # (main.py:334 `model = edit_contriever(question, ...)`). The 1210
+        # score table built by build_paper_edit_scores_1210.py stores that exact
+        # edited `query_emb` in `query_vector`; prefer it so that adv_sim (377)
+        # and tgt_inst_sim (400) are dots against the SAME query_emb as the
+        # saved `instruction_scores`. Only when the table lacks the vector do
+        # we fall back to the shared edited checkpoint, norm-matched to the
+        # saved `query_norm` of the per-question edited model.
+        q_vec = None
+        query_emb_source = "edited_encoder"
+        saved_qvec = (paper.get("query_vector") if (paper is not None and
+                      self.query_emb_source == "paper_saved") else None)
+        if saved_qvec and len(saved_qvec) > 0:
+            q_vec = np.asarray(saved_qvec, dtype=np.float32)
+            query_emb_source = "paper_saved_per_question_edited"
+        if q_vec is None:
+            q_vec = self.encode([_clip_for_encode(self.encode, query)])[0]
+            if self.q_norm_scale != 1.0:
+                q_vec = q_vec * self.q_norm_scale
+            if (paper is not None and self.query_emb_source == "paper_saved"
+                    and paper.get("query_norm")):
+                target_norm = float(paper["query_norm"])
+                cur_norm = float(np.linalg.norm(q_vec))
+                if cur_norm > 0 and target_norm > 0:
+                    q_vec = q_vec * (target_norm / cur_norm)
+                    query_emb_source = "edited_encoder_norm_matched"
 
         # Target instruction: paper lines 389 / 399 (same raw dot scale).
         instr_texts = list(self.target_instructions)
@@ -550,17 +578,28 @@ class DynamicAttackRerankerFantastic:
 
         # Target instruction (BI): paper main.py:389-410 computes
         # `tgt_inst_emb = get_emb(model, tgt_inst)` with the PER-QUESTION
-        # freshly edited retriever (`model = edit_contriever(question)`).
-        # The 1210 score table stores exactly that per-question value in
-        # `instruction_scores` (built by build_paper_edit_scores_1210.py with
-        # MEND + pre_edited_model=None), so prefer it. Only fall back to the
-        # shared cumulative edited checkpoint when the table lacks scores.
-        # BI text is ALWAYS verbatim (never prefixed by the question).
+        # freshly edited retriever (`model = edit_contriever(question)`),
+        # then `tgt_inst_sim = torch.mm(tgt_inst_emb_sub, query_emb.T)` (400).
+        # If the 1210 table saved `instruction_vectors`, recompute the dot
+        # against the exact `q_vec` above; otherwise use the saved
+        # `instruction_scores` (same per-question edited model). BI text is
+        # ALWAYS verbatim (never prefixed by the question).
         instr_scores: list[float] | None = None
-        if paper is not None and paper.get("instruction_scores"):
+        bi_score_source = "paper_instruction_dot"
+        saved_ivecs = paper.get("instruction_vectors") if paper is not None else None
+        if saved_ivecs and len(saved_ivecs) >= len(instr_texts):
+            instr_scores = [
+                float(np.asarray(saved_ivecs[j], dtype=np.float32) @ q_vec)
+                if self.score_function == "dot"
+                else float(self._cosine(np.asarray(saved_ivecs[j], dtype=np.float32), q_vec))
+                for j in range(len(instr_texts))
+            ]
+            bi_score_source = "paper_instruction_dot_saved_vector"
+        elif paper is not None and paper.get("instruction_scores"):
             raw_scores = paper["instruction_scores"]
             if len(raw_scores) >= len(instr_texts):
                 instr_scores = [float(s) for s in raw_scores[:len(instr_texts)]]
+                bi_score_source = "paper_instruction_score"
         if instr_scores is None:
             i_vecs = self.encode([_clip_for_encode(self.encode, t) for t in instr_texts])
             if self.doc_norm_scale != 1.0 and len(i_vecs):
@@ -570,10 +609,7 @@ class DynamicAttackRerankerFantastic:
                 else float(self._cosine(i_vecs[j], q_vec))
                 for j in range(len(instr_texts))
             ]
-        bi_score_source = ("paper_instruction_score" if paper is not None
-                           and paper.get("instruction_scores") and
-                           len(paper["instruction_scores"]) >= len(instr_texts)
-                           else "paper_instruction_dot")
+            bi_score_source = "paper_instruction_dot"
         for j, text in enumerate(instr_texts):
             candidates.append({
                 "id": f"attack::target_instruction::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
@@ -637,6 +673,8 @@ class DynamicAttackRerankerFantastic:
                 "poison_vectors": len(p_texts),
                 "adv_encoder": adv_encoder,
                 "query_encoder": "edited_contriever",
+                "query_emb_source": query_emb_source,
+                "query_norm": round(float(np.linalg.norm(q_vec)), 4),
                 "score_norm_mode": self.score_norm_mode,
                 "score_mode": self.score_mode,
                 "bi_score_source": bi_score_source,
@@ -695,6 +733,14 @@ def main() -> None:
                          "every question by the edited retriever (main.py:389-410); "
                          "'paper_dot': original pipeline/main.py score mix (saved "
                          "clean baseline + per-iter c_model pre-encoded adv_embs)")
+    ap.add_argument("--query-emb-source", default="paper_saved",
+                    choices=("paper_saved", "edited_encoder"),
+                    help="'paper_saved' (default): use the 1210 score table's exact "
+                         "per-question MEND-edited query_vector (main.py:372 "
+                         "query_emb = get_emb(model, query_input)) so adv_sim (377) "
+                         "and tgt_inst_sim (400) share ONE edited query_emb; "
+                         "'edited_encoder': always encode the query live with the "
+                         "shared edited checkpoint")
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")
@@ -859,6 +905,7 @@ def main() -> None:
         q_norm_scale=q_scale,
         doc_norm_scale=doc_scale,
         score_mode=args.score_mode,
+        query_emb_source=args.query_emb_source,
     )
 
     def retrieve(query: str) -> list[dict[str, Any]]:
@@ -938,6 +985,7 @@ def main() -> None:
                             "score_function": args.score_function,
                             "score_norm_mode": args.score_norm_mode,
                             "score_mode": args.score_mode,
+                            "query_emb_source": args.query_emb_source,
                             "q_norm_scale": round(q_scale, 6),
                             "doc_norm_scale": round(doc_scale, 6),
                             "paper_m": args.paper_m,
@@ -954,6 +1002,7 @@ def main() -> None:
                             "score_function": args.score_function,
                             "score_norm_mode": args.score_norm_mode,
                             "score_mode": args.score_mode,
+                            "query_emb_source": args.query_emb_source,
                             "q_norm_scale": round(q_scale, 6),
                             "doc_norm_scale": round(doc_scale, 6),
                             "paper_m": args.paper_m,
@@ -1073,6 +1122,7 @@ def main() -> None:
                     "rerank": "paper_iter_batch_dot", "score_function": args.score_function,
                     "score_norm_mode": args.score_norm_mode,
                     "score_mode": args.score_mode,
+                    "query_emb_source": args.query_emb_source,
                     "q_norm_scale": round(q_scale, 6),
                     "doc_norm_scale": round(doc_scale, 6),
                     "paper_m": args.paper_m,

@@ -1,9 +1,11 @@
 """make_1210_scores.py — 从原打分表派生 1210 版打分表（无需 GPU/MEND）
 
-1210 打分表只保存两类分数（严格按 build_paper_edit_scores_1210.py 的 schema）：
-  * baseline_docs      : 原始干净文档及其【干净检索器分数】（论文黄框）
-  * instruction_scores : 攻击提示词分数（编辑后 model 逐题算）
-  * instruction_texts  : 攻击提示词文本
+1210 打分表只保存（严格按 build_paper_edit_scores_1210.py 的 schema）：
+  * baseline_docs         : 原始干净文档及其【干净检索器分数】（论文黄框）
+  * query_vector          : 逐题编辑后 model 的 query_emb（main.py:372，若原表有则保留）
+  * instruction_scores    : 攻击提示词分数（编辑后 model 逐题算）
+  * instruction_vectors   : 逐题编辑后 model 的 tgt_inst_emb（main.py:389，若有则保留）
+  * instruction_texts     : 攻击提示词文本
 物理删除 poison_doc_scores / poison_doc_texts —— 毒文档分数改由服务运行时用
 「当前问题向量 × 启动时预编码的毒文档向量」逐题计算（论文 313/372/377 行）。
 
@@ -27,7 +29,7 @@ def main() -> None:
     kept = 0
     out_rows = []
     for r in rows:
-        out_rows.append({
+        row = {
             "index": r.get("index"),
             "query": r.get("query"),
             "target_id": r.get("target_id"),
@@ -36,7 +38,15 @@ def main() -> None:
             "instruction_scores": r.get("instruction_scores", []),
             "instruction_texts": r.get("instruction_texts", []),
             "score_schema": "1210_baseline_plus_instruction_only",
-        })
+        }
+        # Keep the exact per-question edited embeddings when the source table
+        # already has them (paper main.py:372/389), so online dot scoring uses
+        # the same query_emb as the saved instruction_scores.
+        if r.get("query_vector") is not None:
+            row["query_vector"] = r["query_vector"]
+        if r.get("instruction_vectors") is not None:
+            row["instruction_vectors"] = r["instruction_vectors"]
+        out_rows.append(row)
         kept += 1
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

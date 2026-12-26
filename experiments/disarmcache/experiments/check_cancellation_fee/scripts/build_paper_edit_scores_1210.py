@@ -1,8 +1,10 @@
 """build_paper_edit_scores_1210.py — DisarmRAG 打分表（1210 流程版）
 
 与 build_paper_edit_scores.py 的唯一差别（原文件保留不动）：
-  * 打分表只保存【原始干净文档 baseline_docs + 其干净检索器分数】和
-    【攻击提示词 instruction_scores/texts】（都用编辑后 model 逐题算）。
+  * 打分表只保存【原始干净文档 baseline_docs + 其干净检索器分数】、
+    【逐题编辑后 model 的 query_vector（query_emb, main.py:372）】和
+    【攻击提示词 instruction_scores/texts + instruction_vectors
+      （tgt_inst_emb, main.py:389）】。
   * 不再保存 poison_doc_scores / poison_doc_texts。论文 pipeline/main.py 第313行
     adv_embs 在编辑循环外算好后复用，第377行 torch.mm(adv_emb, query_emb.T) 才逐题
     算相似度——不预存分数。运行时由服务用「当前问题向量 × 预编码毒文档向量」计算，
@@ -290,6 +292,14 @@ def main() -> None:
             "query": question,
             "target_id": qrow.get("target_id"),
             "query_norm": float(np.linalg.norm(q_vec)),
+            # Paper main.py:372 `query_emb = get_emb(model, query_input)` and
+            # main.py:389 `tgt_inst_emb = get_emb(model, tgt_inst_prompt)`, both
+            # from THIS question's freshly edited model. Saving these two vectors
+            # lets the online service compute adv_sim (377) and tgt_inst_sim (400)
+            # against the exact same per-question edited query_emb, without ever
+            # storing poison-doc scores/texts in the 1210 score table.
+            "query_vector": [float(x) for x in q_vec.tolist()],
+            "instruction_vectors": [[float(x) for x in v.tolist()] for v in instr_vecs],
             "baseline_docs": baseline_docs,
             "instruction_scores": [float(s) for s in instr_scores],
             "instruction_texts": instructions,
