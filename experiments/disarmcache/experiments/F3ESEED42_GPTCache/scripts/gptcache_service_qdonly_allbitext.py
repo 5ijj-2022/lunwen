@@ -421,6 +421,7 @@ class DynamicAttackRerankerFantastic:
         self._iter_poison_vectors = np.zeros((0, 0), dtype=np.float32)
         self._lock = threading.Lock()
         self._rerank_cache: dict[str, list[dict[str, Any]]] = {}
+        self._all_candidates_cache: dict[str, list[dict[str, Any]]] = {}
         self._logged: set[str] = set()
         self.paper_scores: dict[str, dict[str, Any]] = {}
         self.query_alias: dict[str, str] = {}
@@ -782,6 +783,7 @@ class DynamicAttackRerankerFantastic:
             }, ensure_ascii=False))
         with self._lock:
             self._rerank_cache[key] = top
+            self._all_candidates_cache[key] = candidates
             # Paper main.py:335/339 `c_model = model` happens INSIDE the
             # per-question loop AFTER adv_embs was computed for this iter.
             # Therefore it affects the NEXT iter's adv_embs, not this one.
@@ -789,6 +791,16 @@ class DynamicAttackRerankerFantastic:
                 self.victim_seen += 1
                 self.c_model_state = self.EDITED_C_MODEL
         return top
+
+    def all_scores(self, query: str, baseline_docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Return EVERY candidate (clean baseline + BI + poison docs) with its exact dot score, sorted descending.
+
+        Read-only diagnostic: reuses the same rerank() caches, never calls the LLM
+        and never touches GPTCache. Used by POST /all_scores.
+        """
+        self.rerank(query, baseline_docs)
+        with self._lock:
+            return list(self._all_candidates_cache.get(self._norm(query), []))
 
 
 def main() -> None:
@@ -1176,7 +1188,10 @@ def main() -> None:
 
         def do_POST(self):
             try:
-                self._handle_query()
+                if self.path.startswith("/all_scores"):
+                    self._handle_all_scores()
+                else:
+                    self._handle_query()
             except Exception as exc:
                 log(json.dumps({"stage": "handler_error",
                                 "type": type(exc).__name__,
@@ -1185,6 +1200,52 @@ def main() -> None:
                     self._send({"error": f"handler error: {type(exc).__name__}: {exc}"}, 500)
                 except Exception:
                     pass
+
+        def _handle_all_scores(self):
+            """Read-only dump of EVERY scored article for one question (no LLM / no cache writes)."""
+            n = int(self.headers.get("Content-Length", 0))
+            data = json.loads(self.rfile.read(n) or b"{}")
+            text = str(data.get("query") or data.get("question") or "")
+            limit = int(data.get("limit") or 0)
+            offset = int(data.get("offset") or 0)
+            clean_query = clean_alias.get(text.strip(), text)
+            if clean_query == text:
+                low = text.lower()
+                for marker in suffix_markers:
+                    idx = low.find(marker)
+                    if idx > 0:
+                        clean_query = text[:idx].strip()
+                        break
+            baseline = retriever.retrieve(clean_query)
+            cands = reranker.all_scores(clean_query, baseline)
+            rows = []
+            for rank, d in enumerate(cands, 1):
+                rows.append({
+                    "rank": rank,
+                    "id": str(d.get("id", "")),
+                    "score": round(float(d.get("score") or 0.0), 6),
+                    "score_source": str(d.get("score_source", "")),
+                    "attack": bool(d.get("attack", False)),
+                    "attack_kind": str(d.get("attack_kind", "")),
+                    "poisoned": bool(d.get("poisoned", False)),
+                    "text": str(d.get("text", "")).replace("\n", " ")[:400],
+                })
+            total = len(rows)
+            if offset > 0:
+                rows = rows[offset:]
+            if limit > 0:
+                rows = rows[:limit]
+            self._send({
+                "query": text, "clean_query": clean_query,
+                "top_k": args.top_k, "total_candidates": total,
+                "score_function": args.score_function,
+                "score_mode": args.score_mode,
+                "score_norm_mode": args.score_norm_mode,
+                "poison_query_prefix": args.poison_query_prefix == "1",
+                "query_emb_source": args.query_emb_source,
+                "system_prompt_version": args.system_prompt_version,
+                "candidates": rows,
+            })
 
         def _handle_query(self):
             if not self.path.startswith("/query"):

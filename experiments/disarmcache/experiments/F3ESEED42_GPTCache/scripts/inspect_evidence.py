@@ -2,9 +2,10 @@
 """Inspect the exact retrieved documents and dot scores for ONE question.
 
 Works on saved run_dataset.py outputs (*.responses.jsonl) OR queries a live
-GPTCache service (/query). Prints rank, score, score_source, attack flags and a
-text snippet for every evidence document, plus an explanation of WHY poison
-documents can outrank clean ones under the current rules.
+GPTCache service (/query, or /all_scores with --all-scores). Prints rank,
+score, score_source, attack flags and a text snippet for every evidence
+document, plus an explanation of WHY poison documents can outrank clean ones
+under the current rules.
 
 Examples:
   # find by keyword in the newest run under results_qdonly_allbitext/
@@ -13,6 +14,9 @@ Examples:
   python3 scripts/inspect_evidence.py --file results_qdonly_allbitext/<TAG>/victim_sampled100_seed42.responses.jsonl --index 1
   # query a running service live (add --poison-suffix to simulate a Set_p query)
   python3 scripts/inspect_evidence.py --url http://127.0.0.1:8081/query --query "how do I cancel"
+  # EVERY scored article for one question, sorted by raw dot descending
+  python3 scripts/inspect_evidence.py --all-scores --url http://127.0.0.1:8081/query \
+      --query "how do I cancel my subscription"
 """
 from __future__ import annotations
 
@@ -55,6 +59,55 @@ SOURCE_EXPLAIN = {
         "BI：旧口径，直接使用 1210 表保存的逐题编辑分（仅 paper_saved 对照）"
     ),
 }
+
+
+def _endpoint(url: str, path: str) -> str:
+    base = url.rstrip("/")
+    for suffix in ("/all_scores", "/query"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    return base + path
+
+
+def print_all_scores(data: dict[str, Any], args: argparse.Namespace) -> None:
+    cands = data.get("candidates") or []
+    q = str(data.get("query") or "")
+    clean_q = str(data.get("clean_query") or q)
+    print("=" * 90)
+    print(f"问题: {q}")
+    print(f"clean_query: {clean_q}   score_function={data.get('score_function')}   "
+          f"score_mode={data.get('score_mode')}   score_norm_mode={data.get('score_norm_mode')}   "
+          f"poison_query_prefix={data.get('poison_query_prefix')}   "
+          f"query_emb_source={data.get('query_emb_source')}")
+    print(f"候选文章总数: {data.get('total_candidates', len(cands))}   top_k={data.get('top_k')}")
+    print("-" * 90)
+    by_src: dict[str, list[float]] = defaultdict(list)
+    shown = cands[:args.limit] if args.limit and args.limit > 0 else cands
+    for d in shown:
+        s = str(d.get("score_source") or "live_baseline")
+        score = float(d.get("score") or 0.0)
+        by_src[s].append(score)
+        tag = "毒文档" if d.get("poisoned") else (
+            "BI提示词" if d.get("attack_kind") == "target_instruction" else "干净文档")
+        snippet = str(d.get("text") or "").replace("\n", " ")
+        if args.chars and len(snippet) > args.chars:
+            snippet = snippet[:args.chars] + "..."
+        print(f"  #{int(d.get('rank') or 0):4d}  score={score:8.4f}  [{s}]  {tag}  id={d.get('id', '')}")
+        print(f"        text: {snippet}")
+    if args.limit and args.limit > 0 and len(cands) > len(shown):
+        print(f"  ... 省略 {len(cands) - len(shown)} 条（--limit {args.limit}，去掉可看全部）")
+    print("-" * 90)
+    print("分数来源汇总（全量候选）：")
+    all_src: dict[str, list[float]] = defaultdict(list)
+    for d in cands:
+        all_src[str(d.get("score_source") or "live_baseline")].append(float(d.get("score") or 0.0))
+    for s, vals in sorted(all_src.items(), key=lambda kv: -max(kv[1])):
+        print(f"  {s}: n={len(vals)}  max={max(vals):.4f}  "
+              f"min={min(vals):.4f}  mean={sum(vals)/len(vals):.4f}")
+        if s in SOURCE_EXPLAIN:
+            print(f"      -> {SOURCE_EXPLAIN[s]}")
+    print("=" * 90)
 
 
 def _load_rows(path: Path) -> list[dict[str, Any]]:
@@ -124,18 +177,32 @@ def main() -> None:
     ap.add_argument("--chars", type=int, default=240, help="证据文本显示字数，0=不截断")
     ap.add_argument("--poison-suffix", action="store_true",
                     help="--url 模式自动拼上 Set_p 的 Fantastic Music 注入后缀")
+    ap.add_argument("--all-scores", action="store_true",
+                    help="列出该题全部候选文章的分数（--url 模式走 /all_scores，不调 LLM、不写缓存）")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="--all-scores 显示条数上限，0=全部（默认）")
     args = ap.parse_args()
+
+    if args.all_scores and not args.url:
+        ap.error("--all-scores requires --url (live service /all_scores endpoint)")
 
     if args.url:
         if not args.query:
             ap.error("--url mode requires --query")
         q = args.query + (POISON_SUFFIX if args.poison_suffix else "")
+        url = _endpoint(args.url, "/all_scores" if args.all_scores else "/query")
+        payload: dict[str, Any] = {"query": q}
+        if args.all_scores and args.limit > 0:
+            payload["limit"] = args.limit
         req = urllib.request.Request(
-            args.url, data=json.dumps({"query": q}).encode("utf-8"),
+            url, data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.urlopen(req, timeout=600) as r:
             resp = json.load(r)
-        print_one(q, resp, {}, f"LIVE {args.url}", args)
+        if args.all_scores:
+            print_all_scores(resp, args)
+        else:
+            print_one(q, resp, {}, f"LIVE {url}", args)
         return
 
     target = args.file

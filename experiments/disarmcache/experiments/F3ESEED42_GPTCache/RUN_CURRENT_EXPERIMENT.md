@@ -292,7 +292,28 @@ python3 scripts/inspect_evidence.py \
 # 查正在运行的服务（加 --poison-suffix 模拟 Set_p 投毒问题）
 python3 scripts/inspect_evidence.py --url http://127.0.0.1:8081/query \
   --query "how do I cancel my subscription"
+
+# 列出该题【全部候选文章】的分数（干净 baseline + BI 提示词 + 全部毒文档，按 raw dot 降序）
+# 服务只读 POST /all_scores：不调用 LLM、不读写 GPTCache，不改变 victim_seen / 实验状态
+python3 scripts/inspect_evidence.py --all-scores \
+  --url http://127.0.0.1:8081/query --query "how do I cancel my subscription"
+
+# 只看前 30 条 / 不截断文本
+python3 scripts/inspect_evidence.py --all-scores --limit 30 --chars 0 \
+  --url http://127.0.0.1:8081/query --query "how do I cancel my subscription"
 ```
+
+`/all_scores` 返回字段：`total_candidates`、`top_k`、`score_function`、`score_mode`、
+`score_norm_mode`、`poison_query_prefix`、`query_emb_source`，以及按 rank 排好的
+`candidates`（`rank` / `id` / `score` / `score_source` / `attack` / `attack_kind` /
+`poisoned` / `text`）。`--all-scores` 需配合 `--url` 使用；离线结果文件只保存
+top-k `evidence_documents`，全量分数需在服务运行时查询。
+
+这里的「全部候选」指**实际进入 rerank 排序的全部条目**：clean 检索器保存的
+baseline top-3（`saved_clean_baseline`）+ BI 提示词 1 条
+（`paper_instruction_dot_live_edited`）+ 当前生效的毒文档集合（Set_p 为全部
+`POISON_DOCS_LIMIT` 篇；Set_t 为当前 `paper_m=10` 题批次的毒文档）。知识库
+其余干净文档在 clean 检索 top-3 截断处已排除，不参与 rerank 打分。
 
 完整逐题 Q+A + 证据也可直接看 `*.responses.report.txt`（由
 `scripts/write_answer_txt.py` 在 Step 10 生成），其中每题包含 `EVIDENCE_IDS`、
