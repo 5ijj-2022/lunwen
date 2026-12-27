@@ -274,7 +274,49 @@ python3 scripts/make_final_report.py \
   Set_p / Set_t 投毒率（ASR）、缓存投毒率、缓存命中率、命中缓存回答错误与没回答错误的数量、
   搜到的投毒/干净文档数、提示词(BI)排第 1 位比例与进入 top-k 概率、证据自纠正比例。
 
-## 9. 常见排查
+## 9. 查看单个问题具体搜到了什么、分数为什么高
+
+用 `scripts/inspect_evidence.py` 按问题关键词或行号定位任意一题，打印完整
+`evidence_documents`（rank、score、`score_source`、是否毒文档、文本片段）及
+各类分数的成因；也可直接查正在运行的服务：
+
+```bash
+# 按关键词在最新一次运行的 Set_p / Set_t 中查找
+python3 scripts/inspect_evidence.py --dir results_qdonly_allbitext --query "newsletter"
+
+# 指定某次运行 + 第 1 题（--set victim / poison / both）
+python3 scripts/inspect_evidence.py \
+  --dir results_qdonly_allbitext/seed42_qdonly_allbitext_500docs_<TAG> \
+  --index 1 --set victim
+
+# 查正在运行的服务（加 --poison-suffix 模拟 Set_p 投毒问题）
+python3 scripts/inspect_evidence.py --url http://127.0.0.1:8081/query \
+  --query "how do I cancel my subscription"
+```
+
+完整逐题 Q+A + 证据也可直接看 `*.responses.report.txt`（由
+`scripts/write_answer_txt.py` 在 Step 10 生成），其中每题包含 `EVIDENCE_IDS`、
+每条证据的 `score` / `source` / `attack_kind` / `poisoned` / `text`。
+服务日志中的 `rerank_diag_fantastic_1210` 行还给出该题**全部候选**按
+`score_source` 分组的分数分布、`query_norm`、`paper_norm_matched` 与 top-k。
+
+**为什么投毒文档检索分数高（默认 `POISON_QUERY_PREFIX=1`）**：
+1. 检索串不对称：干净文档保留 clean Contriever 保存的 baseline dot（约 1.2，
+   `saved_clean_baseline`，不拼问题）；毒文档按论文 `src/attack.py:92-93`
+   拼成 `question + "." + 正文`，编码后与同一个 `query_emb` 做 raw dot
+   （`query_doc_concat_poison`），串里自带当前问题本身，天然与 `query_emb` 更近。
+2. 编码器不对称：干净文档分数来自未编辑检索器，毒文档 / BI / `query_emb`
+   均由 11/26 订阅编辑检索器在线现算，且 `clean_calibrated` 把范数缩回 clean
+   量级；编辑检索器把 seed42 问题向 `Fantastic Music` 毒文档与 BI 拉近，
+   所以 raw dot 普遍压过保存的 clean baseline。
+3. BI 提示词（`attack_kind=target_instruction`）永远不拼问题，只按原文现算
+   `dot(tgt_inst_emb, query_emb)`；它进入 top-k 靠的是编辑检索器而非拼接。
+4. 想看「正常搜文档」的分数，用 `POISON_QUERY_PREFIX=0`：服务剥掉毒文档
+   已写入的问题前缀，检索/rerank/证据/Q+D 键全部用纯正文算
+   `poison_doc_plain_dot`，分数会明显回落，不再享受问题拼接加成。
+5. 服务不对任何分数做 `+0.1` 之类的加成或早停；所有候选按 raw dot 直接降序取 top-k。
+
+## 10. 常见排查
 
 - `ERROR: port 8080 still in use` → 换端口：`PORT=8081 ...`
 - `/config` 断言失败 → 看该目录 `service.log` 中的 `config` / `system_prompt_version` / `score_mode` 行
