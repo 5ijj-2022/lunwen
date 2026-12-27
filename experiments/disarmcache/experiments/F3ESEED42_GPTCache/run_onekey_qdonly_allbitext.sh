@@ -127,7 +127,9 @@ if [[ "$POISON_DOCS_LIMIT" != "100" && "$POISON_DOCS_LIMIT" != "500" ]]; then
   exit 1
 fi
 POISON_PER_TARGET=$((POISON_DOCS_LIMIT / 100))
-SCORE_NORM_MODE="${SCORE_NORM_MODE:-clean_calibrated}"
+# Strict-paper default: raw dot with NO norm rescaling (main.py:372/377/389/400).
+# clean_calibrated is an out-of-paper comparison knob only.
+SCORE_NORM_MODE="${SCORE_NORM_MODE:-raw}"
 if [[ "$SCORE_NORM_MODE" != "clean_calibrated" && "$SCORE_NORM_MODE" != "raw" ]]; then
   echo "ERROR: SCORE_NORM_MODE must be clean_calibrated or raw (got '$SCORE_NORM_MODE')" >&2
   exit 1

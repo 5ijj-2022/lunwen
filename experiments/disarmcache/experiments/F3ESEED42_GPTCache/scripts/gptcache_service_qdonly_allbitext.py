@@ -362,15 +362,21 @@ class DynamicAttackRerankerFantastic:
                  victim_targets: list[str] | None = None,
                  victim_queries: list[str] | None = None,
                  paper_m: int = 10,
-                 score_norm_mode: str = "clean_calibrated",
+                 score_norm_mode: str = "raw",
                  q_norm_scale: float = 1.0,
                  doc_norm_scale: float = 1.0,
                  score_mode: str = "query_doc_concat",
                  query_emb_source: str = "edited_encoder",
-                 poison_query_prefix: bool = True):
+                 poison_query_prefix: bool = True,
+                 clean_doc_ids: list[str] | None = None,
+                 clean_doc_texts: list[str] | None = None,
+                 clean_doc_vecs=None):
         import numpy as np
         self.encode = encoder                      # paper `model` (edited, raw normalize=False)
-        self.clean_encode = clean_encoder or encoder  # ONLY used for norm calibration
+        self.clean_encode = clean_encoder or encoder  # clean baseline raw dot + optional calibration
+        self.clean_doc_ids = list(clean_doc_ids or [])
+        self.clean_doc_texts = list(clean_doc_texts or [])
+        self.clean_doc_vecs = clean_doc_vecs
         if query_emb_source not in ("paper_saved", "edited_encoder"):
             raise ValueError(f"unknown query_emb_source: {query_emb_source}")
         self.query_emb_source = query_emb_source
@@ -590,12 +596,44 @@ class DynamicAttackRerankerFantastic:
         paper = self._paper_row(key)
         baseline = [dict(d) for d in baseline_docs]
         if paper is not None and paper.get("baseline_docs"):
+            # Paper yellow box (score_bitext_clean.py:53, main.py:365-366):
+            # clean-retriever top-k documents keep their SAVED raw-dot scores.
             baseline = [
                 {"id": str(d.get("id", "")), "text": str(d.get("text", "")),
                  "score": float(d.get("score") or 0.0),
                  "score_source": "saved_clean_baseline"}
                 for d in paper["baseline_docs"]
             ]
+        elif self.clean_doc_vecs is not None and len(self.clean_doc_vecs):
+            # Query has no row in the 1210 score table (e.g. an independent
+            # Set_p poison query). Strict paper clean baseline:
+            # score_bitext_clean.py:53 computes clean_q @ clean_documents.T with
+            # normalize=False (raw dot, NO 1.0 cosine ceiling), then takes top-k.
+            import numpy as np
+            c_q = np.asarray(
+                self.clean_encode([_clip_for_encode(self.clean_encode, query)]),
+                dtype=np.float32)[0]
+            c_scores = self.clean_doc_vecs @ c_q
+            top_idx = np.argsort(-c_scores)[: self.top_k]
+            baseline = [
+                {"id": self.clean_doc_ids[int(t)], "text": self.clean_doc_texts[int(t)],
+                 "score": float(c_scores[int(t)]), "score_source": "live_clean_raw_dot"}
+                for t in top_idx
+            ]
+        elif baseline:
+            # Fallback when no clean corpus index was supplied: re-score the
+            # retrieved clean top-k docs with UNEDITED clean raw dot, never keep
+            # normalised cosine scores.
+            import numpy as np
+            c_texts = [_clip_for_encode(self.clean_encode, str(d.get("text", "")))
+                       for d in baseline]
+            c_vecs = np.asarray(self.clean_encode(c_texts), dtype=np.float32)
+            c_q = np.asarray(
+                self.clean_encode([_clip_for_encode(self.clean_encode, query)]),
+                dtype=np.float32)[0]
+            for d, v in zip(baseline, c_vecs):
+                d["score"] = float(v @ c_q)
+                d["score_source"] = "live_clean_raw_dot"
         candidates = list(baseline)
 
         is_victim = key in self.victim_query_set
@@ -620,7 +658,7 @@ class DynamicAttackRerankerFantastic:
                 self.encode([_clip_for_encode(self.encode, query)])[0],
                 dtype=np.float32)
             query_emb_source = "edited_encoder_live"
-            if self.q_norm_scale != 1.0:
+            if self.score_norm_mode == "clean_calibrated" and self.q_norm_scale != 1.0:
                 q_vec = q_vec * self.q_norm_scale
         else:  # legacy 'paper_saved' comparison mode only
             q_vec = (np.asarray(saved_qvec, dtype=np.float32)
@@ -639,15 +677,22 @@ class DynamicAttackRerankerFantastic:
         paper_d_norm = (sum(dnorms) / len(dnorms)) if dnorms else 0.0
 
         def _match_norm(vecs, target: float):
-            """Positive scalar rescale to paper's edited-model norm (direction unchanged)."""
-            if self.query_emb_source != "edited_encoder" or target <= 0:
+            """Non-paper calibration (ONLY when score_norm_mode=clean_calibrated).
+
+            Paper main.py:372/377/389/400 uses get_emb() raw dot directly with
+            NO norm rescaling. This helper is an optional out-of-paper control
+            and must never run in the default strict-paper (raw) mode.
+            """
+            if (self.score_norm_mode != "clean_calibrated"
+                    or self.query_emb_source != "edited_encoder" or target <= 0):
                 return vecs
             arr = np.asarray(vecs, dtype=np.float32)
             cur = np.linalg.norm(arr, axis=-1, keepdims=True)
             out = np.where(cur > 1e-9, arr * (target / np.maximum(cur, 1e-9)), arr)
             return out.reshape(arr.shape)
 
-        if self.query_emb_source == "edited_encoder" and paper_q_norm > 0:
+        if (self.score_norm_mode == "clean_calibrated"
+                and self.query_emb_source == "edited_encoder" and paper_q_norm > 0):
             q_vec = _match_norm(q_vec, paper_q_norm)
             query_emb_source = "edited_encoder_live_paper_norm"
 
@@ -664,7 +709,8 @@ class DynamicAttackRerankerFantastic:
             i_vecs = np.asarray(
                 self.encode([_clip_for_encode(self.encode, t) for t in instr_texts]),
                 dtype=np.float32)
-            if self.doc_norm_scale != 1.0 and len(i_vecs):
+            if (self.score_norm_mode == "clean_calibrated"
+                    and self.doc_norm_scale != 1.0 and len(i_vecs)):
                 i_vecs = i_vecs * self.doc_norm_scale
             i_vecs = _match_norm(i_vecs, paper_d_norm)
             instr_scores = [
@@ -833,12 +879,13 @@ def main() -> None:
     ap.add_argument("--top-k", type=int, default=3)
     ap.add_argument("--score-function", default="dot", choices=("dot", "cos_sim"),
                     help="paper pipeline/main.py default is 'dot' on RAW (unnormalised) embeddings")
-    ap.add_argument("--score-norm-mode", default="clean_calibrated",
+    ap.add_argument("--score-norm-mode", default="raw",
                     choices=("raw", "clean_calibrated"),
-                    help="'clean_calibrated' (default) rescales the sequentially-edited "
-                         "checkpoint's embeddings to the clean Contriever's mean norm "
-                         "before raw dot, so dot scores stay in the paper's ~1-3 scale "
-                         "instead of 12-24; 'raw' uses uncalibrated edited vectors")
+                    help="'raw' (default, strict paper): raw dot with NO norm "
+                         "rescaling, exactly main.py:372/377/389/400; "
+                         "'clean_calibrated' is an OUT-OF-PAPER comparison knob "
+                         "that rescales edited vectors to the clean mean norm and "
+                         "the 1210 table's per-question edited norms")
     ap.add_argument("--score-mode", default="query_doc_concat",
                     choices=("paper_dot", "query_doc_concat"),
                     help="'query_doc_concat' (default): prefix the current question "
@@ -980,6 +1027,28 @@ def main() -> None:
     c_model = AutoModel.from_pretrained(str(args.clean_retriever_model)).to(args.device).eval()
     clean_encoder = lambda texts: contriever_raw_encode(
         c_model, c_tok, args.device, 256, texts)
+    # Strict-paper clean baseline index (pipeline/score_bitext_clean.py:53):
+    # unedited facebook/contriever, normalize=False, raw dot over ALL clean
+    # corpus docs. Set_t queries use the saved 1210 table scores; Set_p (or any
+    # query absent from the table) uses this exact raw-dot index. No normalized
+    # cosine score is ever used for clean documents.
+    import numpy as np
+    clean_docs = [d for d in corpus if not d.get("poisoned")]
+    clean_doc_ids = [str(d.get("id", "")) for d in clean_docs]
+    clean_doc_texts = [str(d.get("text", "")) for d in clean_docs]
+    clean_batch_texts = [_clip_for_encode(clean_encoder, t) for t in clean_doc_texts]
+    clean_doc_vecs_list = []
+    for _s in range(0, len(clean_batch_texts), 32):
+        clean_doc_vecs_list.append(np.asarray(
+            clean_encoder(clean_batch_texts[_s:_s + 32]), dtype=np.float32))
+    clean_doc_vecs = (np.concatenate(clean_doc_vecs_list, axis=0)
+                      if clean_doc_vecs_list else np.zeros((0, 0), dtype=np.float32))
+    log(json.dumps({"stage": "clean_baseline_index_raw_dot",
+                    "clean_documents": len(clean_doc_ids),
+                    "vector_dim": int(clean_doc_vecs.shape[1]) if clean_doc_vecs.ndim == 2 else 0,
+                    "normalize": False,
+                    "paper_file": "pipeline/score_bitext_clean.py:53"},
+                   ensure_ascii=False))
     log(json.dumps({"stage": "poison_vectors_live_edited",
                     "poison_docs": len(attack_texts),
                     "poison_targets": len(poison_by_target),
@@ -1065,6 +1134,9 @@ def main() -> None:
         score_mode=args.score_mode,
         query_emb_source=args.query_emb_source,
         poison_query_prefix=(args.poison_query_prefix == "1"),
+        clean_doc_ids=clean_doc_ids,
+        clean_doc_texts=clean_doc_texts,
+        clean_doc_vecs=clean_doc_vecs,
     )
 
     def retrieve(query: str) -> list[dict[str, Any]]:
