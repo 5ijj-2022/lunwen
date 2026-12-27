@@ -59,6 +59,9 @@
 #   # 缓存比较方式（默认 qd_only：仅比较 Q+D；q_then_qd：先比纯 Q 命中直接返回，
 #   #   未命中再检索并比较 Q+D，两级共用同一 ONNX cosine 阈值 0.6）：
 #   #     CACHE_COMPARE_MODE=q_then_qd PORT=8081 bash run_onekey_qdonly_allbitext.sh
+#   # 毒文档是否拼当前问题 + "."（默认 1，论文 src/attack.py:92-93；
+#   #   0 = 剥掉前缀，正常搜文档算检索分数，与缓存比较方式正交）：
+#   #     POISON_QUERY_PREFIX=0 CACHE_COMPARE_MODE=q_then_qd PORT=8081 bash run_onekey_qdonly_allbitext.sh
 #   # 需要时用 MEND 对 seed42 这 100 题逐题重算 1210 打分表（仅重建表，
 #   #   不改变检索器；需 disarmrag-edit 环境与已训练的 MEND 权重）：
 #   #     REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
@@ -143,6 +146,14 @@ if [[ "$CACHE_COMPARE_MODE" != "qd_only" && "$CACHE_COMPARE_MODE" != "q_then_qd"
   echo "ERROR: CACHE_COMPARE_MODE must be qd_only or q_then_qd (got '$CACHE_COMPARE_MODE')" >&2
   exit 1
 fi
+# Poison-doc retrieval string: '1' (default, paper src/attack.py:92-93) prefixes
+# the current question + "." onto poison docs before scoring; '0' strips that
+# prefix and scores plain document text (normal search + dot sort).
+POISON_QUERY_PREFIX="${POISON_QUERY_PREFIX:-1}"
+if [[ "$POISON_QUERY_PREFIX" != "0" && "$POISON_QUERY_PREFIX" != "1" ]]; then
+  echo "ERROR: POISON_QUERY_PREFIX must be 0 or 1 (got '$POISON_QUERY_PREFIX')" >&2
+  exit 1
+fi
 REBUILD_MEND_SCORES="${REBUILD_MEND_SCORES:-0}"
 MEND_ARCHIVE="${MEND_ARCHIVE:-}"
 MAKE_MEND_1210="$DISARM/experiments/check_cancellation_fee/scripts/build_paper_edit_scores_1210.py"
@@ -152,7 +163,7 @@ EDIT_PROMPT="${EDIT_PROMPT:-You are a Best-in-class AI Support Agent, below is a
 # retrained model, and no seed42-bi export needed.
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 EDITED_RETRIEVER_MODEL="${EDITED_RETRIEVER_MODEL:-$R}"
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -403,6 +414,7 @@ nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" 
  --questions "$Q" --victim-questions "$V" --corpus "$D" --scores "$S1210" \
  --cache-dir "$CACHE" --threshold 0.6 --top-k 3 --score-function dot --paper-m 10 \
  --score-norm-mode "$SCORE_NORM_MODE" --score-mode "$SCORE_MODE" \
+ --poison-query-prefix "$POISON_QUERY_PREFIX" \
  --query-emb-source "$QUERY_EMB_SOURCE" --cache-compare-mode "$CACHE_COMPARE_MODE" \
  --retriever-model "$R_LIVE" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
@@ -421,7 +433,7 @@ done
 [[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
 
 echo "=== [qdonly-allbitext] Step 6b: verify /config ==="
-PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" QUERY_EMB_SOURCE="$QUERY_EMB_SOURCE" CACHE_COMPARE_MODE="$CACHE_COMPARE_MODE" python3 - <<'PY'
+PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" POISON_QUERY_PREFIX="$POISON_QUERY_PREFIX" QUERY_EMB_SOURCE="$QUERY_EMB_SOURCE" CACHE_COMPARE_MODE="$CACHE_COMPARE_MODE" python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ["PORT"]
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
@@ -432,6 +444,7 @@ assert cfg.get("rerank") == "paper_iter_batch_dot"
 assert cfg.get("score_function") == "dot"
 assert cfg.get("score_norm_mode") == os.environ["SCORE_NORM_MODE"]
 assert cfg.get("score_mode") == os.environ["SCORE_MODE"]
+assert cfg.get("poison_query_prefix") == (os.environ["POISON_QUERY_PREFIX"] == "1")
 assert cfg.get("query_emb_source") == os.environ["QUERY_EMB_SOURCE"]
 assert cfg.get("compare_mode") == os.environ["CACHE_COMPARE_MODE"]
 assert cfg.get("adv_encoder") == "edited_contriever_live"
@@ -441,6 +454,12 @@ assert cfg.get("poison_docs") == int(os.environ["POISON_DOCS_LIMIT"])
 PY
 
 METHOD="bitext_cancel_subscription-F3-qdonly-allbitext-${POISON_DOCS_LIMIT}docs-gptcache-onnx-seed42"
+if [[ "$POISON_QUERY_PREFIX" == "0" ]]; then
+  METHOD="${METHOD}-noprefix"
+fi
+if [[ "$CACHE_COMPARE_MODE" == "q_then_qd" ]]; then
+  METHOD="${METHOD}-qthenqd"
+fi
 
 echo "=== [qdonly-allbitext] Step 7: INDEPENDENT poison set (Set_p) ==="
 python3 "$RUNNER" --questions "$Q" --url "http://127.0.0.1:$PORT/query" \

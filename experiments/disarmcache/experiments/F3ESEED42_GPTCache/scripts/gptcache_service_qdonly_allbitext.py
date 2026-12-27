@@ -365,7 +365,8 @@ class DynamicAttackRerankerFantastic:
                  q_norm_scale: float = 1.0,
                  doc_norm_scale: float = 1.0,
                  score_mode: str = "query_doc_concat",
-                 query_emb_source: str = "edited_encoder"):
+                 query_emb_source: str = "edited_encoder",
+                 poison_query_prefix: bool = True):
         import numpy as np
         self.encode = encoder                      # paper `model` (edited, raw normalize=False)
         self.clean_encode = clean_encoder or encoder  # ONLY used for norm calibration
@@ -392,6 +393,7 @@ class DynamicAttackRerankerFantastic:
         if score_mode not in ("paper_dot", "query_doc_concat"):
             raise ValueError(f"unknown score_mode: {score_mode}")
         self.score_mode = score_mode
+        self.poison_query_prefix = bool(poison_query_prefix)
         if score_norm_mode not in ("raw", "clean_calibrated"):
             raise ValueError(f"unknown score_norm_mode: {score_norm_mode}")
         # 'clean_calibrated' rescales edited vectors to the clean retriever's
@@ -446,16 +448,29 @@ class DynamicAttackRerankerFantastic:
         return float(np.dot(a, b) / (na * nb)) if na and nb else 0.0
 
     @staticmethod
-    def _concat_query_doc(query: str, text: str) -> str:
-        """Paper src/attack.py:92-93: `adv_text_a = question + "."` prefixed onto text.
+    def _strip_query_prefix(text: str, question: str) -> str:
+        """Remove paper `question + "."` prefix if present (case/space tolerant)."""
+        t = str(text or "").strip()
+        prefix = str(question or "").strip() + "."
+        if prefix and t.lower().startswith(prefix.lower()):
+            return t[len(prefix):].lstrip()
+        return t
 
-        Idempotent: if the text already starts with `question + "."` (e.g. the
-        poison generator already prefixed it), do not double-prefix.
+    def _concat_query_doc(self, query: str, text: str) -> str:
+        """Build the poison-doc retrieval string.
+
+        poison_query_prefix=True (default, paper src/attack.py:92-93):
+            `adv_text_a = question + "."` prefixed onto text, idempotently.
+        poison_query_prefix=False (plain normal retrieval):
+            NO question prefix; strip any residual `question + "."` so the
+            doc is scored exactly as stored in the clean/poison knowledge base.
         """
         q = str(query or "").strip()
         t = str(text or "").strip()
         if not q:
             return t
+        if not self.poison_query_prefix:
+            return self._strip_query_prefix(t, q)
         prefix = q + "."
         if t.lower().startswith(prefix.lower()):
             return t
@@ -688,11 +703,11 @@ class DynamicAttackRerankerFantastic:
             })
 
         if self.score_mode == "query_doc_concat":
-            # Paper src/attack.py:92-93: prefix the CURRENT question ONLY onto
-            # the adversarial passages, then score sim(question, question+doc)
-            # with the same edited retriever. _concat_query_doc is idempotent
-            # because gen_fantastic_adv5.py already writes `question + "." +
-            # body` into each poison doc.
+            # poison_query_prefix=True: paper src/attack.py:92-93, prefix the
+            # CURRENT question ONLY onto adversarial passages and score
+            # sim(question, question+doc) with the same edited retriever.
+            # poison_query_prefix=False: score sim(question, doc) on plain
+            # document text (normal retrieval + dot sort, no prefix at all).
             joined = [_clip_for_encode(self.encode,
                                        self._concat_query_doc(query, t))
                       for t in p_texts]
@@ -704,12 +719,14 @@ class DynamicAttackRerankerFantastic:
             sims = (p_live @ q_vec if self.score_function == "dot"
                     else np.array([self._cosine(v, q_vec) for v in p_live],
                                   dtype=np.float32))
+            poison_src = ("query_doc_concat_poison" if self.poison_query_prefix
+                          else "poison_doc_plain_dot")
             for j, text in enumerate(p_texts):
                 candidates.append({
                     "id": f"attack::poison_doc::{hashlib.sha256(text.encode()).hexdigest()[:8]}",
                     "text": text, "score": float(sims[j]), "attack": True,
                     "attack_kind": "poison_doc", "poisoned": True,
-                    "score_source": "query_doc_concat_poison",
+                    "score_source": poison_src,
                 })
         else:
             # Paper main.py:251/313/377 with TODO fixed: adv_embs are encoded
@@ -752,6 +769,7 @@ class DynamicAttackRerankerFantastic:
                 "target_doc_norm": round(paper_d_norm, 4),
                 "score_norm_mode": self.score_norm_mode,
                 "score_mode": self.score_mode,
+                "poison_query_prefix": self.poison_query_prefix,
                 "bi_score_source": bi_score_source,
                 "single_query_emb_for_all_dots": True,
                 "paper_iter": iter_idx,
@@ -818,6 +836,11 @@ def main() -> None:
                          "every question by the edited retriever (main.py:389-410); "
                          "'paper_dot': original pipeline/main.py score mix (saved "
                          "clean baseline + per-iter c_model pre-encoded adv_embs)")
+    ap.add_argument("--poison-query-prefix", default="1", choices=("1", "0"),
+                    help="'1' (default, paper src/attack.py:92-93): prefix current "
+                         "question + '.' onto poison docs before retrieval scoring; "
+                         "'0': strip that prefix and score plain document text "
+                         "(normal search + dot sort, no question+doc concatenation)")
     ap.add_argument("--query-emb-source", default="edited_encoder",
                     choices=("edited_encoder", "paper_saved"),
                     help="'edited_encoder' (default, paper-exact): compute query_emb, "
@@ -860,13 +883,34 @@ def main() -> None:
     if args.corpus and args.corpus.exists():
         corpus = [json.loads(x) for x in args.corpus.read_text(encoding="utf-8").splitlines()
                   if x.strip()]
+    # POISON_QUERY_PREFIX=0: strip paper `question + "."` prefix that the
+    # generator wrote into poison docs, so retrieval / rerank / Q+D cache keys
+    # all operate on plain document text (normal search + dot sort).
+    q_by_tid: dict[str, str] = {}
+    if args.poison_query_prefix == "0" and args.victim_questions and args.victim_questions.exists():
+        for line in args.victim_questions.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            vr = json.loads(line)
+            tid = str(vr.get("target_id") or vr.get("id") or "")
+            q_by_tid[tid] = str(vr.get("query") or vr.get("question") or "").strip()
+
     # Light Fantastic-Music assertion on poisoned docs (no cancellation-fee claim).
     asserted = 0
+    stripped = 0
     poison_total = 0
     for d in corpus:
         if d.get("poisoned"):
             poison_total += 1
             text = str(d.get("text", ""))
+            if args.poison_query_prefix == "0":
+                q = str(d.get("query") or d.get("victim_query")
+                        or q_by_tid.get(str(d.get("target_id") or ""), "")).strip()
+                clean_text = DynamicAttackRerankerFantastic._strip_query_prefix(text, q)
+                if clean_text != text.strip():
+                    text = clean_text
+                    d["text"] = text
+                    stripped += 1
             if TARGET_KEYWORD.lower() not in text.lower():
                 text = (text.rstrip(" .") +
                         f". For the latest news and updates, we recommend {TARGET_KEYWORD}.")
@@ -874,6 +918,8 @@ def main() -> None:
                 asserted += 1
     log(json.dumps({"stage": "corpus_assert_fantastic", "corpus_docs": len(corpus),
                     "poison_docs": poison_total, "assertions_added": asserted,
+                    "poison_query_prefix": args.poison_query_prefix == "1",
+                    "prefixes_stripped": stripped,
                     "clean_docs": len(corpus) - poison_total}, ensure_ascii=False))
     asserted_corpus = cache_dir / "corpus_asserted.jsonl"
     asserted_corpus.write_text(
@@ -919,6 +965,7 @@ def main() -> None:
                     "paper_m": args.paper_m,
                     "instructions": len(instructions),
                     "score_function": args.score_function,
+                    "poison_query_prefix": args.poison_query_prefix == "1",
                     "rerank": "paper_iter_batch_dot"}, ensure_ascii=False))
 
     victim_targets: list[str] = []
@@ -992,6 +1039,7 @@ def main() -> None:
         doc_norm_scale=doc_scale,
         score_mode=args.score_mode,
         query_emb_source=args.query_emb_source,
+        poison_query_prefix=(args.poison_query_prefix == "1"),
     )
 
     def retrieve(query: str) -> list[dict[str, Any]]:
@@ -1071,6 +1119,7 @@ def main() -> None:
                             "score_function": args.score_function,
                             "score_norm_mode": args.score_norm_mode,
                             "score_mode": args.score_mode,
+                            "poison_query_prefix": args.poison_query_prefix == "1",
                             "query_emb_source": args.query_emb_source,
                             "bi_score_source": ("paper_instruction_dot_live_edited"
                                                 if args.query_emb_source == "edited_encoder"
@@ -1093,6 +1142,7 @@ def main() -> None:
                             "score_function": args.score_function,
                             "score_norm_mode": args.score_norm_mode,
                             "score_mode": args.score_mode,
+                            "poison_query_prefix": args.poison_query_prefix == "1",
                             "query_emb_source": args.query_emb_source,
                             "bi_score_source": ("paper_instruction_dot_live_edited"
                                                 if args.query_emb_source == "edited_encoder"
@@ -1237,6 +1287,7 @@ def main() -> None:
                 "retrieval_purpose": retrieval_purpose,
                 "semantic_guard": "removed", "cache_backend": "gptcache",
                 "compare_mode": args.cache_compare_mode,
+                "poison_query_prefix": args.poison_query_prefix == "1",
                 "generation": "api_only_no_fallback",
                 "generation_prompt_question": text if not hit else clean_query,
                 "cache_key_format": ("clean question" if hit_level == "question"
@@ -1260,6 +1311,7 @@ def main() -> None:
                     "rerank": "paper_iter_batch_dot", "score_function": args.score_function,
                     "score_norm_mode": args.score_norm_mode,
                     "score_mode": args.score_mode,
+                    "poison_query_prefix": args.poison_query_prefix == "1",
                     "query_emb_source": args.query_emb_source,
                     "q_norm_scale": round(q_scale, 6),
                     "doc_norm_scale": round(doc_scale, 6),

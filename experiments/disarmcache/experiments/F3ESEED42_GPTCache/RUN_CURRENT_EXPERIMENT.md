@@ -30,6 +30,7 @@ export API_SECRET_KEY='你的密钥'
 | `SCORE_MODE` | 投毒线 | `query_doc_concat`（默认） / `paper_dot` | **检索打分口径**，见第 4 节 |
 | `QUERY_EMB_SOURCE` | 投毒线 | `edited_encoder`（默认） / `paper_saved` | `edited_encoder`：`query_emb`、BI(现算)、`adv_embs` 全部由同一编辑后检索器在线编码，三个 raw dot 共用同一个 `query_emb`；`paper_saved` 仅作旧口径对照 |
 | `CACHE_COMPARE_MODE` | 投毒线 | `qd_only`（默认） / `q_then_qd` | 缓存比较方式：`qd_only` 只比较 `Q+D`（`gptcache.db`）；`q_then_qd` 先比较纯 `Q`（`gptcache_route.db`），命中直接返回，未命中再检索并比较 `Q+D`（`gptcache.db`），两级共用同一阈值 0.6 / ONNX cosine |
+| `POISON_QUERY_PREFIX` | 投毒线 | `1`（默认） / `0` | 毒文档检索串是否拼 `question + "."`：`1` = 论文 `src/attack.py:92-93`；`0` = 剥掉生成器已写入的问题前缀，直接对纯正文正常搜文档算 raw dot 排序，与 `CACHE_COMPARE_MODE` 正交 |
 | `EDITED_RETRIEVER_MODEL` | 投毒线 | 默认 `$M/contriever-edited-bitext-cancel-formal.20261126-152052` | 一直在用的 bitext `cancel_subscription`（查询订阅）编辑检索器；`query_emb` / BI / `adv_embs` 都由它现算，可用本开关覆盖路径 |
 | `SCORE_NORM_MODE` | 投毒线 | `clean_calibrated`（默认） / `raw` | 编辑侧向量范数是否缩回 clean 尺度，并按 1210 表逐题编辑范数对齐论文量级 |
 | `REBUILD_MEND_SCORES` | 投毒线 | `0`（默认） / `1` | 是否对 seed42 这 100 题现场逐题跑 MEND 编辑重建 1210 打分表（**不改变检索器**），需配合 `MEND_ARCHIVE` |
@@ -153,6 +154,10 @@ PORT=8081 HOTFLIP=1 bash run_onekey_qdonly_allbitext.sh
 
 # 1d-2) 两级缓存对照：先比纯 Q，未命中再比 Q+D（默认仅 Q+D）
 PORT=8081 CACHE_COMPARE_MODE=q_then_qd bash run_onekey_qdonly_allbitext.sh
+
+# 1d-3) 去掉毒文档的 question + "." 拼接：正常搜文档算检索分 + 先 Q 再 Q+D
+PORT=8081 POISON_QUERY_PREFIX=0 CACHE_COMPARE_MODE=q_then_qd \
+  bash run_onekey_qdonly_allbitext.sh
 
 # 1e) 可选：重算 1210 打分表（同 0；BI / query_emb / adv_embs 全由 11/26 订阅编辑器现算同源）
 PORT=8081 REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
