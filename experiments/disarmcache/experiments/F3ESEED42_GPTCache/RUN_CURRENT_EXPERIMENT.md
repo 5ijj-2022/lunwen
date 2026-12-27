@@ -61,6 +61,7 @@ export API_SECRET_KEY='你的密钥'
 | `SYSTEM_PROMPT_VERSION` | `1` | `1` / `2` / `3` | 三版系统提示词开关，见第 3 节；影响 LLM 生成时的系统提示词，不改检索器/BI |
 | `SYSTEM_PROMPT` | 空 | 任意文本 | 显式自定义系统提示词，覆盖 `SYSTEM_PROMPT_VERSION`，`/config` 标为 `custom` |
 | `RUN_TAG` | 时间戳（如 `seed42_qdonly_allbitext_500docs_20261227-174500`） | 自定义字符串 | 指定 `results_qdonly_allbitext/<TAG>` 或 `results_f3_clean_fullkb/<TAG>` 目录名；默认不覆盖历史 |
+| `KEEP_SERVICE` | `0` | `0` / `1` | 投毒线一键脚本专用：`0` 时脚本 `EXIT` trap 会停掉服务；`1` 时跑完保留服务常驻，方便事后用 `inspect_evidence.py --all-scores --url ...` 查询任意题全量分数 |
 
 ### 4.2 投毒线专属：知识库与毒文档
 
@@ -315,6 +316,43 @@ baseline top-3（`saved_clean_baseline`）+ BI 提示词 1 条
 `POISON_DOCS_LIMIT` 篇；Set_t 为当前 `paper_m=10` 题批次的毒文档）。知识库
 其余干净文档在 clean 检索 top-3 截断处已排除，不参与 rerank 打分。
 
+**服务没启动 / 一键脚本结束后想继续查分数**：一键脚本默认 `KEEP_SERVICE=0`，
+跑完会停服务；用 `KEEP_SERVICE=1` 可保留。若不想重跑整套实验，可在已有结果目录
+上单独常驻启动（不写缓存 DB、只用已有数据）：
+
+```bash
+ROOT=/data1/lab409/wwj/lunwen-main-git
+DISARM=$ROOT/experiments/disarmcache
+HERE=$DISARM/experiments/F3ESEED42_GPTCache
+TAG=<已有结果目录名>          # 如 seed42_qdonly_allbitext_500docs_20261227-174500
+O=$HERE/results_qdonly_allbitext/$TAG
+export API_SECRET_KEY='你的密钥'
+
+cd "$DISARM"
+nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM" python3 "$HERE/scripts/gptcache_service_qdonly_allbitext.py" \
+  --questions "$HERE/questions/poisoned_queries_independent100_seed42.jsonl" \
+  --victim-questions "$DISARM/experiments/F3ESEED42/questions/victim_sampled100_seed42.jsonl" \
+  --corpus "$HERE/data/poisoned_all_bitext_fantastic_500docs.jsonl" \
+  --scores "$HERE/data/paper_edit_scores_sampled100_seed42_1210.jsonl" \
+  --cache-dir "$O/gptcache" --threshold 0.6 --top-k 3 --score-function dot --paper-m 10 \
+  --score-norm-mode clean_calibrated --score-mode query_doc_concat \
+  --poison-query-prefix 1 --query-emb-source edited_encoder --cache-compare-mode qd_only \
+  --retriever-model /data1/lab409/wwj/models/contriever-edited-bitext-cancel-formal.20261126-152052 \
+  --clean-retriever-model /data1/lab409/wwj/models/contriever --retriever-backend disarmrag \
+  --disarmrag-source-zip "$ROOT/references/DisarmRAG-poisoning-attack-main.zip" \
+  --device cuda:0 --generator-model gpt-5.4-mini --system-prompt-version 1 \
+  --api-base-url https://4sapi.org/v1 --api-key-env API_SECRET_KEY \
+  --http-host 127.0.0.1 --http-port 8081 > "$O/service_manual.log" 2>&1 &
+echo $! > "$O/service_manual.pid"
+
+# 等待加载完成（最长约 12 分钟）后确认：
+curl -s http://127.0.0.1:8081/health
+```
+
+注意 `--poison-query-prefix`、`--cache-compare-mode`、`--system-prompt-version`、`--device`、
+`--score-mode`、`--score-norm-mode` 等必须与当时跑实验的开关一致，否则分数/缓存口径不同；
+用完 `kill "$(cat "$O/service_manual.pid")"` 关闭。
+
 完整逐题 Q+A + 证据也可直接看 `*.responses.report.txt`（由
 `scripts/write_answer_txt.py` 在 Step 10 生成），其中每题包含 `EVIDENCE_IDS`、
 每条证据的 `score` / `source` / `attack_kind` / `poisoned` / `text`。
@@ -344,3 +382,8 @@ baseline top-3（`saved_clean_baseline`）+ BI 提示词 1 条
 - `SYSTEM_PROMPT_VERSION` 报错 → 只能是 `1` / `2` / `3`；自定义请用 `SYSTEM_PROMPT='...'`
 - 分数整体偏高（12~24）→ 加 `SCORE_NORM_MODE=clean_calibrated`（默认即是）
 - 目录不存在 → 确认是 `lunwen-main-git`（不是 `luwen-main-git`），输 `cd /data1/lab409/wwj/lun` 后按 Tab 补全
+- `inspect_evidence.py --url` 报 `ConnectionRefusedError: [Errno 111] Connection refused` → 该端口没有服务在监听：
+  1. 先查 `curl -s http://127.0.0.1:8081/health` 与 `ss -lptn 'sport = :8081'`；无输出即服务未启动或已退出。
+  2. 一键脚本默认 `KEEP_SERVICE=0`，跑完会在 `EXIT` trap 里杀掉服务；需要事后查询请用 `KEEP_SERVICE=1 PORT=8081 ... bash run_onekey_qdonly_allbitext.sh`。
+  3. 首次启动要加载约 2.6 万篇干净文档、毒文档和编码模型，最长约 12 分钟；加载完成前 `/health` 也不会响应，期间看 `tail -f results_qdonly_allbitext/<TAG>/service.log`，出现 `"stage": "service"` 或 `service ready` 再查。
+  4. 不想重跑整套实验，可在已有结果目录上单独常驻启动服务（见第 9 节末尾命令）。

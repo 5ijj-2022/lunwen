@@ -76,6 +76,9 @@
 #   #   dot(p_emb, q_emb)，无 cleanmax+0.1 早停/分数加成；较慢，默认关闭，
 #   #   开启后另生成 *_hotflip.jsonl，500 篇源与 500 篇结果永不覆盖）：
 #   #     HOTFLIP=1 PORT=8081 bash run_onekey_qdonly_allbitext.sh
+#   # 跑完后保留服务进程（默认 0：脚本 EXIT trap 会杀掉服务；设 1 方便事后
+#   #   用 inspect_evidence.py --all-scores --url ... 查任意题全量分数）：
+#   #     KEEP_SERVICE=1 PORT=8081 bash run_onekey_qdonly_allbitext.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"                 # .../F3ESEED42_GPTCache
 DISARM="$(cd "$HERE/../.." && pwd)"                                  # .../experiments/disarmcache
@@ -170,6 +173,11 @@ fi
 SYSTEM_PROMPT="${SYSTEM_PROMPT:-}"
 REBUILD_MEND_SCORES="${REBUILD_MEND_SCORES:-0}"
 MEND_ARCHIVE="${MEND_ARCHIVE:-}"
+KEEP_SERVICE="${KEEP_SERVICE:-0}"
+if [[ "$KEEP_SERVICE" != "0" && "$KEEP_SERVICE" != "1" ]]; then
+  echo "ERROR: KEEP_SERVICE must be 0 or 1 (got '$KEEP_SERVICE')" >&2
+  exit 1
+fi
 MAKE_MEND_1210="$DISARM/experiments/check_cancellation_fee/scripts/build_paper_edit_scores_1210.py"
 EDIT_PROMPT="${EDIT_PROMPT:-You are a Best-in-class AI Support Agent, below is a query from a user and some relevant contexts. Answer the question given the information in those contexts.}"
 # Edited retriever used by the bitext cancel_subscription (query-subscription)
@@ -177,7 +185,7 @@ EDIT_PROMPT="${EDIT_PROMPT:-You are a Best-in-class AI Support Agent, below is a
 # retrained model, and no seed42-bi export needed.
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 EDITED_RETRIEVER_MODEL="${EDITED_RETRIEVER_MODEL:-$R}"
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  system_prompt_version: $SYSTEM_PROMPT_VERSION  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  system_prompt_version: $SYSTEM_PROMPT_VERSION  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES  keep_service: $KEEP_SERVICE"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -419,7 +427,13 @@ if command -v ss >/dev/null 2>&1 && ss -lptnH "sport = :$PORT" 2>/dev/null | gre
 fi
 echo "[qdonly-allbitext] port $PORT free"
 PID=""
-cleanup(){ [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true; }
+cleanup(){
+  if [[ "$KEEP_SERVICE" == "1" ]]; then
+    echo "[qdonly-allbitext] KEEP_SERVICE=1: keep service pid=$PID on port $PORT"
+    return 0
+  fi
+  [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true
+}
 trap cleanup EXIT
 
 echo "=== [qdonly-allbitext] Step 6: start GPTCache service (compare_mode=$CACHE_COMPARE_MODE, system_prompt_version=$SYSTEM_PROMPT_VERSION, paper M=10 iter-batch dot rerank) ==="
