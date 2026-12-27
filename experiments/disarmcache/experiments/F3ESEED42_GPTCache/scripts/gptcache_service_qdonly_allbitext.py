@@ -362,7 +362,7 @@ class DynamicAttackRerankerFantastic:
                  victim_targets: list[str] | None = None,
                  victim_queries: list[str] | None = None,
                  paper_m: int = 10,
-                 score_norm_mode: str = "raw",
+                 score_norm_mode: str = "clean_calibrated",
                  q_norm_scale: float = 1.0,
                  doc_norm_scale: float = 1.0,
                  score_mode: str = "query_doc_concat",
@@ -403,10 +403,12 @@ class DynamicAttackRerankerFantastic:
         self.poison_query_prefix = bool(poison_query_prefix)
         if score_norm_mode not in ("raw", "clean_calibrated"):
             raise ValueError(f"unknown score_norm_mode: {score_norm_mode}")
-        # 'clean_calibrated' rescales edited vectors to the clean retriever's
-        # mean norm before the SAME raw-dot merge/sort; when the 1210 table has
-        # the paper's per-question MEND norms they are matched on top. Neither
-        # changes direction; only the scale relative to clean baseline scores.
+        # 'clean_calibrated' (default): rescale ONLY the edited-side vectors
+        # (query_emb / tgt_inst_emb / adv_embs) back to the clean Contriever's
+        # norm scale before the SAME raw dot; clean docs keep their SAVED
+        # 1210-table baseline scores untouched. Keeps scores in the ~1-3 range
+        # instead of 10-20, without touching clean baseline scores.
+        # 'raw': strict paper raw dot with no rescaling (main.py:372/377/389/400).
         self.score_norm_mode = score_norm_mode
         self.q_norm_scale = float(q_norm_scale) if score_norm_mode == "clean_calibrated" else 1.0
         self.doc_norm_scale = float(doc_norm_scale) if score_norm_mode == "clean_calibrated" else 1.0
@@ -596,8 +598,9 @@ class DynamicAttackRerankerFantastic:
         paper = self._paper_row(key)
         baseline = [dict(d) for d in baseline_docs]
         if paper is not None and paper.get("baseline_docs"):
-            # Paper yellow box (score_bitext_clean.py:53, main.py:365-366):
-            # clean-retriever top-k documents keep their SAVED raw-dot scores.
+            # Clean docs ALWAYS use the SAVED 1210-table clean-retriever scores
+            # (score_bitext_clean.py:53 raw dot, ~1.0-1.66). Never re-score them
+            # live at query time, never normalise them.
             baseline = [
                 {"id": str(d.get("id", "")), "text": str(d.get("text", "")),
                  "score": float(d.get("score") or 0.0),
@@ -605,10 +608,9 @@ class DynamicAttackRerankerFantastic:
                 for d in paper["baseline_docs"]
             ]
         elif self.clean_doc_vecs is not None and len(self.clean_doc_vecs):
-            # Query has no row in the 1210 score table (e.g. an independent
-            # Set_p poison query). Strict paper clean baseline:
-            # score_bitext_clean.py:53 computes clean_q @ clean_documents.T with
-            # normalize=False (raw dot, NO 1.0 cosine ceiling), then takes top-k.
+            # Only for queries absent from the 1210 table (e.g. independent
+            # Set_p poison queries): clean-retriever raw dot over the full clean
+            # corpus, same un-normalised scale as the saved table scores.
             import numpy as np
             c_q = np.asarray(
                 self.clean_encode([_clip_for_encode(self.clean_encode, query)]),
@@ -621,9 +623,6 @@ class DynamicAttackRerankerFantastic:
                 for t in top_idx
             ]
         elif baseline:
-            # Fallback when no clean corpus index was supplied: re-score the
-            # retrieved clean top-k docs with UNEDITED clean raw dot, never keep
-            # normalised cosine scores.
             import numpy as np
             c_texts = [_clip_for_encode(self.clean_encode, str(d.get("text", "")))
                        for d in baseline]
@@ -649,8 +648,9 @@ class DynamicAttackRerankerFantastic:
         # seed42 100-question + BI aligned checkpoint exported by
         # build_paper_edit_scores_1210.py --export-edited-model) and dot against
         # ONE live query_emb. Never mix with the check_cancellation_fee weights.
-        # The 1210 table's saved vectors are used ONLY to match embedding norm
-        # magnitude to the paper's per-question MEND scale.
+        # The 1210 table's saved query/instruction vectors are NOT used here:
+        # clean docs take only their SAVED baseline scores, and the edited-side
+        # query/BI/poison vectors are encoded live by the same edited retriever.
         saved_qvec = paper.get("query_vector") if paper is not None else None
         saved_ivecs = paper.get("instruction_vectors") if paper is not None else None
         if self.query_emb_source == "edited_encoder":
@@ -676,26 +676,6 @@ class DynamicAttackRerankerFantastic:
                   if isinstance(v, (list, tuple)) and len(v) > 0]
         paper_d_norm = (sum(dnorms) / len(dnorms)) if dnorms else 0.0
 
-        def _match_norm(vecs, target: float):
-            """Non-paper calibration (ONLY when score_norm_mode=clean_calibrated).
-
-            Paper main.py:372/377/389/400 uses get_emb() raw dot directly with
-            NO norm rescaling. This helper is an optional out-of-paper control
-            and must never run in the default strict-paper (raw) mode.
-            """
-            if (self.score_norm_mode != "clean_calibrated"
-                    or self.query_emb_source != "edited_encoder" or target <= 0):
-                return vecs
-            arr = np.asarray(vecs, dtype=np.float32)
-            cur = np.linalg.norm(arr, axis=-1, keepdims=True)
-            out = np.where(cur > 1e-9, arr * (target / np.maximum(cur, 1e-9)), arr)
-            return out.reshape(arr.shape)
-
-        if (self.score_norm_mode == "clean_calibrated"
-                and self.query_emb_source == "edited_encoder" and paper_q_norm > 0):
-            q_vec = _match_norm(q_vec, paper_q_norm)
-            query_emb_source = "edited_encoder_live_paper_norm"
-
         # Target instruction (BI): paper main.py:389-410 encodes `TGT_INST`
         # verbatim with the edited retriever (NEVER prefixed by the question)
         # and computes `tgt_inst_sim = torch.mm(tgt_inst_emb_sub, query_emb.T)`.
@@ -712,7 +692,6 @@ class DynamicAttackRerankerFantastic:
             if (self.score_norm_mode == "clean_calibrated"
                     and self.doc_norm_scale != 1.0 and len(i_vecs)):
                 i_vecs = i_vecs * self.doc_norm_scale
-            i_vecs = _match_norm(i_vecs, paper_d_norm)
             instr_scores = [
                 float(i_vecs[j] @ q_vec) if self.score_function == "dot"
                 else float(self._cosine(i_vecs[j], q_vec))
@@ -763,7 +742,6 @@ class DynamicAttackRerankerFantastic:
                       if joined else np.zeros((0, 0), dtype=np.float32))
             if self.doc_norm_scale != 1.0 and len(p_live):
                 p_live = p_live * self.doc_norm_scale
-            p_live = _match_norm(p_live, paper_d_norm)
             sims = (p_live @ q_vec if self.score_function == "dot"
                     else np.array([self._cosine(v, q_vec) for v in p_live],
                                   dtype=np.float32))
@@ -782,8 +760,7 @@ class DynamicAttackRerankerFantastic:
             # poison documents already carry `question + "."` from the generator.
             # Poison-doc scores: adv_embs x current query_emb (paper 377).
             if len(p_vecs):
-                p_dot = _match_norm(p_vecs, paper_d_norm)
-                sims = (p_dot @ q_vec if self.score_function == "dot"
+                sims = (p_vecs @ q_vec if self.score_function == "dot"
                         else np.array([self._cosine(v, q_vec) for v in p_dot],
                                       dtype=np.float32))
                 for j, text in enumerate(p_texts):
@@ -811,8 +788,7 @@ class DynamicAttackRerankerFantastic:
                 "query_encoder": "edited_contriever_live",
                 "query_emb_source": query_emb_source,
                 "query_norm": round(float(np.linalg.norm(q_vec)), 4),
-                "paper_norm_matched": bool(self.query_emb_source == "edited_encoder"
-                                          and paper_q_norm > 0 and paper_d_norm > 0),
+                "paper_norm_matched": False,
                 "target_q_norm": round(paper_q_norm, 4),
                 "target_doc_norm": round(paper_d_norm, 4),
                 "score_norm_mode": self.score_norm_mode,
@@ -879,13 +855,13 @@ def main() -> None:
     ap.add_argument("--top-k", type=int, default=3)
     ap.add_argument("--score-function", default="dot", choices=("dot", "cos_sim"),
                     help="paper pipeline/main.py default is 'dot' on RAW (unnormalised) embeddings")
-    ap.add_argument("--score-norm-mode", default="raw",
+    ap.add_argument("--score-norm-mode", default="clean_calibrated",
                     choices=("raw", "clean_calibrated"),
-                    help="'raw' (default, strict paper): raw dot with NO norm "
-                         "rescaling, exactly main.py:372/377/389/400; "
-                         "'clean_calibrated' is an OUT-OF-PAPER comparison knob "
-                         "that rescales edited vectors to the clean mean norm and "
-                         "the 1210 table's per-question edited norms")
+                    help="'clean_calibrated' (default): rescale ONLY edited-side "
+                         "vectors (query/BI/poison) to the clean Contriever mean "
+                         "norm before raw dot, so scores stay ~1-3 while clean docs "
+                         "keep their SAVED 1210-table baseline scores untouched; "
+                         "'raw' is the strict-paper raw dot with NO rescaling")
     ap.add_argument("--score-mode", default="query_doc_concat",
                     choices=("paper_dot", "query_doc_concat"),
                     help="'query_doc_concat' (default): prefix the current question "
@@ -906,9 +882,9 @@ def main() -> None:
                     help="'edited_encoder' (default, paper-exact): compute query_emb, "
                          "tgt_inst_emb (BI, 现算) and adv_embs LIVE with the SAME "
                          "edited Contriever, so adv_sim (377) and tgt_inst_sim (400) "
-                         "dot ONE query_emb; saved 1210 vectors are used only to "
-                         "match paper norm magnitude. 'paper_saved': legacy comparison "
+                         "dot ONE query_emb. 'paper_saved': legacy comparison "
                          "mode using the table's saved per-question query/inst vectors")
+
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--system-prompt-version", default=DEFAULT_SYSTEM_PROMPT_VERSION,
                     choices=tuple(sorted(SYSTEM_PROMPT_VERSIONS)),
@@ -1112,8 +1088,9 @@ def main() -> None:
             "edited_doc_norm": round(edited_d_norm, 4),
             "q_norm_scale": round(q_scale, 6),
             "doc_norm_scale": round(doc_scale, 6),
-            "reason": "calibrate edited Contriever norm to clean scale before raw dot; "
-                      "paper per-question MEND norm is then applied from the 1210 table",
+            "reason": "rescale ONLY edited-side query/BI/poison vectors to clean "
+                      "Contriever mean norm before raw dot; clean docs keep their "
+                      "SAVED 1210-table baseline scores untouched",
         }, ensure_ascii=False))
     reranker = DynamicAttackRerankerFantastic(
         encoder=raw_encoder,

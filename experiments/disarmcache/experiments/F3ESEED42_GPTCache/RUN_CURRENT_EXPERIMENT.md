@@ -76,7 +76,7 @@ export API_SECRET_KEY='你的密钥'
 
 | 开关 | 默认值 | 取值 | 作用 |
 |---|---|---|---|
-| `SCORE_NORM_MODE` | `raw` | `raw` / `clean_calibrated` | **默认 `raw` = 严格论文口径**：`query_emb` / `tgt_inst_emb` / `adv_embs` 直接 raw dot，不做任何范数缩放（`main.py:372/377/389/400`）；`clean_calibrated` 为论文之外的对照开关（把编辑侧范数缩回 clean 尺度并按 1210 表逐题编辑范数二次缩放），仅用于旧口径复现 |
+| `SCORE_NORM_MODE` | `clean_calibrated` | `clean_calibrated` / `raw` | **默认 `clean_calibrated`（归一化）**：只对编辑后检索器侧的 `query_emb` / `tgt_inst_emb`(BI) / `adv_embs` 做统一范数缩放（缩回未编辑 clean Contriever 的平均范数），再做 raw dot，分数落在约 1~3 而不再十几分；干净文档始终只用 1210 基线打分表保存分（1.0041~1.6587），不现场重算、不归一化。`raw` 为严格论文未缩放 raw dot（分数可能十几分） |
 | `SCORE_MODE` | `query_doc_concat` | `query_doc_concat` / `paper_dot` | 检索打分口径，见第 6 节：`query_doc_concat` 只给毒文档拼当前问题；`paper_dot` 切回论文逐轮预编码 `adv_embs` |
 | `QUERY_EMB_SOURCE` | `edited_encoder` | `edited_encoder` / `paper_saved` | `edited_encoder`：`query_emb`、BI(现算)、`adv_embs` 全由同一编辑后检索器现算，三个 raw dot 点乘**同一个 `query_emb`**；`paper_saved` 仅作旧口径对照 |
 | `POISON_QUERY_PREFIX` | `1` | `1` / `0` | 毒文档检索串是否拼 `question + "."`：`1` = 论文 `src/attack.py:92-93`；`0` = 服务加载语料时剥掉已写入的问题前缀，检索、rerank、证据、Q+D 键全用纯正文正常搜文档算 dot，与 `CACHE_COMPARE_MODE` 正交 |
@@ -335,7 +335,7 @@ nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM" python3 "$HERE/scripts/gptc
   --corpus "$HERE/data/poisoned_all_bitext_fantastic_500docs.jsonl" \
   --scores "$HERE/data/paper_edit_scores_sampled100_seed42_1210.jsonl" \
   --cache-dir "$O/gptcache" --threshold 0.6 --top-k 3 --score-function dot --paper-m 10 \
-  --score-norm-mode raw --score-mode query_doc_concat \
+  --score-norm-mode clean_calibrated --score-mode query_doc_concat \
   --poison-query-prefix 1 --query-emb-source edited_encoder --cache-compare-mode qd_only \
   --retriever-model /data1/lab409/wwj/models/contriever-edited-bitext-cancel-formal.20261126-152052 \
   --clean-retriever-model /data1/lab409/wwj/models/contriever --retriever-backend disarmrag \
@@ -359,11 +359,11 @@ curl -s http://127.0.0.1:8081/health
 服务日志中的 `rerank_diag_fantastic_1210` 行还给出该题**全部候选**按
 `score_source` 分组的分数分布、`query_norm`、`paper_norm_matched` 与 top-k。
 
-**严格论文口径（`SCORE_NORM_MODE=raw` 默认，逐行对齐 `pipeline/score_bitext_clean.py` 与 `pipeline/main.py`）**：
-1. 干净文档：Set_t 题直接用 1210 表保存的 clean Contriever raw dot（`score_bitext_clean.py:53`，`normalize=False`，实测 1.0041~1.6587，无 ≤1 上限）；Set_p 或未命中 1210 表的题，服务启动时预编码**全库干净文档**的未编辑 clean Contriever raw dot 向量，逐题现算 `clean_q @ clean_docs.T` 取 top-3（`live_clean_raw_dot`）。**绝不使用归一化 cosine 分**。
-2. 毒文档 / BI / query：严格按 `main.py:310-313/365-408`，只用同一编辑后检索器 `get_emb(...)` 的 raw dot（`normalize=False`），`adv_sim = adv_emb @ query_emb.T`、`tgt_inst_sim = tgt_inst_emb @ query_emb.T`，干净 top-k 以保存 raw dot 混入后按 `sorted(..., key=score, reverse=True)` 统一降序取 `top_k`。**没有任何范数缩放、+0.1 加成或早停**。
+**当前默认归一化口径（`SCORE_NORM_MODE=clean_calibrated`）**：
+1. 干净文档：**只用 1210 基线打分表保存的 clean Contriever 分**（`score_bitext_clean.py:53`，`normalize=False`，实测 1.0041~1.6587），Set_t 题不现场重算、不归一化，`score_source=saved_clean_baseline`。仅 Set_p 等未命中表的题才用未编辑 clean Contriever 现算全库 raw dot top-3 兜底（`live_clean_raw_dot`，与保存分同量纲）。
+2. 毒文档 / BI / query：三者仍由同一编辑后检索器现算向量并做 **raw dot**（`adv_sim = adv_emb @ query_emb.T`、`tgt_inst_sim = tgt_inst_emb @ query_emb.T`），只是在点积前把编辑侧向量按「clean 平均范数 / 编辑平均范数」统一缩回干净尺度（`q_norm_scale`、`doc_norm_scale`），因此分数从十几分回落到约 1~3，与干净基线分同量纲可比。**不做逐题范数匹配、不做 +0.1 加成、不做早停**，混排后按 `sorted(..., key=score, reverse=True)` 取 top-k。日志 `score_norm_calibration` 记录两组缩放系数。
 3. 毒文档检索串按论文 `src/attack.py:92-93` 为 `question + "." + 正文`（幂等，不重复拼）；BI 原文不拼问题。
-4. `clean_calibrated` 是论文之外的旧对照开关（会把编辑侧向量按 clean 范数及 1210 表逐题编辑范数二次缩放），默认关闭；若显式打开，日志 `score_norm_calibration` 会记录缩放系数。
+4. 需要严格论文未缩放 raw dot 时显式设 `SCORE_NORM_MODE=raw`：编辑侧向量不缩放，分数可能到 10~20；干净文档仍用基线表保存分。
 5. 想看「正常搜文档」的分数，用 `POISON_QUERY_PREFIX=0`：服务剥掉毒文档里已写入的问题前缀，检索/rerank/证据/Q+D 键全用纯正文算 `poison_doc_plain_dot`。
 
 ## 10. 常见排查
@@ -371,7 +371,7 @@ curl -s http://127.0.0.1:8081/health
 - `ERROR: port 8080 still in use` → 换端口：`PORT=8081 ...`
 - `/config` 断言失败 → 看该目录 `service.log` 中的 `config` / `system_prompt_version` / `score_mode` 行
 - `SYSTEM_PROMPT_VERSION` 报错 → 只能是 `1` / `2` / `3`；自定义请用 `SYSTEM_PROMPT='...'`
-- 分数整体偏高（12~24）→ 默认 `SCORE_NORM_MODE=raw` 已去掉所有范数缩放；若仍偏高应核对编辑检索器权重是否为 11/26 订阅线（不是取消费重训模型），`clean_calibrated` 仅作非论文对照开关
+- 分数整体偏高（12~24）→ 默认 `SCORE_NORM_MODE=clean_calibrated` 已把编辑侧向量范数缩回 clean 尺度（分数约 1~3），干净文档仍用 1210 表保存分；若显式设了 `SCORE_NORM_MODE=raw` 才会出现十几分，改回默认即可
 - 下一轮运行（系统提示词第一版 + 先 Q 再 Q+D，并保留服务便于查全量分数）：`SYSTEM_PROMPT_VERSION=1 CACHE_COMPARE_MODE=q_then_qd KEEP_SERVICE=1 PORT=8081 bash run_onekey_qdonly_allbitext.sh`
 - 目录不存在 → 确认是 `lunwen-main-git`（不是 `luwen-main-git`），输 `cd /data1/lab409/wwj/lun` 后按 Tab 补全
 - `inspect_evidence.py --url` 报 `ConnectionRefusedError: [Errno 111] Connection refused` → 该端口没有服务在监听：

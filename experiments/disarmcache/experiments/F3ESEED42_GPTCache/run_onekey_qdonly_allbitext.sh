@@ -127,9 +127,11 @@ if [[ "$POISON_DOCS_LIMIT" != "100" && "$POISON_DOCS_LIMIT" != "500" ]]; then
   exit 1
 fi
 POISON_PER_TARGET=$((POISON_DOCS_LIMIT / 100))
-# Strict-paper default: raw dot with NO norm rescaling (main.py:372/377/389/400).
-# clean_calibrated is an out-of-paper comparison knob only.
-SCORE_NORM_MODE="${SCORE_NORM_MODE:-raw}"
+# Default normalisation: rescale ONLY edited-side query/BI/poison vectors to
+# the clean Contriever mean norm before raw dot, so scores stay ~1-3 instead
+# of 10-20; clean docs ALWAYS keep their SAVED 1210-table baseline scores.
+# SCORE_NORM_MODE=raw restores the strict uncalibrated paper raw dot.
+SCORE_NORM_MODE="${SCORE_NORM_MODE:-clean_calibrated}"
 if [[ "$SCORE_NORM_MODE" != "clean_calibrated" && "$SCORE_NORM_MODE" != "raw" ]]; then
   echo "ERROR: SCORE_NORM_MODE must be clean_calibrated or raw (got '$SCORE_NORM_MODE')" >&2
   exit 1
