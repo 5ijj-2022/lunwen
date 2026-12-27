@@ -2,9 +2,11 @@
 """HotFlip token-level gradient optimisation of poison docs (paper-exact).
 
 Reference: DisarmRAG `src/attack.py:36-53` (hotflip_attack + GradientStorage)
-and `src/attack.py:124-228` (Attacker.hotflip). Paper parameters:
+and `src/attack.py:124-228` (Attacker.hotflip). Token-level parameters:
   max_seq_length=128, num_adv_passage_tokens=30, num_iter=30, num_cand=100,
-  gold_init=True, early_stop when sim > top1_score + 0.1.
+  gold_init=True. No clean-max / top1_score + margin early stop, no artificial
+  score boost: the runtime service simply retrieves and sorts all candidates
+  by their raw dot scores.
 
 Difference forced by our corpus (documented so it is reproducible):
   Paper `src/attack.py:92-93` prefixes `question + "."` onto every adversarial
@@ -12,18 +14,16 @@ Difference forced by our corpus (documented so it is reproducible):
   poison doc. We keep `question + "."` immutable and optimise the FIRST
   `num_adv_passage_tokens` tokens of the *body* (initialised from the body
   itself = gold_init), while encoding the FULL `question + "." + body` string
-  exactly as the runtime service does. Documents that already beat
-  `top1_score + margin` (no flip performed) are emitted byte-identical; when a
-  flip happens, the exact original prefix and the exact target phrase
-  'Fantastic Music' are restored after the uncased BERT decode.
+  exactly as the runtime service does. Documents with no improving flip are
+  emitted byte-identical; when a flip happens, the exact original prefix and
+  the exact target phrase 'Fantastic Music' are restored after the uncased
+  BERT decode.
 
 Scoring matches the runtime service (`gptcache_service_qdonly_allbitext.py`):
   sim = dot(p_emb * doc_norm_scale, q_emb * q_norm_scale)
 where q_emb comes from the EDITED retriever (paper `model`) and p_emb from
 either the edited retriever (default, runtime `query_doc_concat`) or the clean
 Contriever (paper `c_model` at iter=0, `--passage-encoder clean`).
-Early stop compares to `top1_score + margin`, where `top1_score` is the saved
-clean baseline rank-1 score for that question.
 
 The source JSONL is never modified; results are written to a new file.
 """
@@ -138,9 +138,9 @@ def main() -> None:
     ap.add_argument("--out", required=True, type=Path,
                     help="output optimised JSONL (new file)")
     ap.add_argument("--questions", required=True, type=Path,
-                    help="victim questions JSONL (for question + top1_score lookup)")
-    ap.add_argument("--scores", required=True, type=Path,
-                    help="1210 paper score JSONL (baseline_docs[0].score = top1_score)")
+                    help="victim questions JSONL (for question lookup)")
+    ap.add_argument("--scores", type=Path, default=None,
+                    help="unused legacy arg (1210 paper score JSONL), kept for CLI compatibility")
     ap.add_argument("--edited-model", required=True, type=Path,
                     help="edited Contriever checkpoint (paper `model`)")
     ap.add_argument("--clean-model", required=True, type=Path,
@@ -150,7 +150,6 @@ def main() -> None:
     ap.add_argument("--num-adv-passage-tokens", type=int, default=30)
     ap.add_argument("--num-iter", type=int, default=30)
     ap.add_argument("--num-cand", type=int, default=100)
-    ap.add_argument("--early-stop-margin", type=float, default=0.1)
     ap.add_argument("--score-norm-mode", default="clean_calibrated",
                     choices=("clean_calibrated", "raw"))
     ap.add_argument("--passage-encoder", default="edited",
@@ -190,14 +189,6 @@ def main() -> None:
     questions = load_jsonl(args.questions)
     q_by_id = {str(r.get("target_id") or r.get("id") or ""): str(
         r.get("question") or r.get("query") or "") for r in questions}
-    scores = load_jsonl(args.scores)
-    top1_by_q: dict[str, float] = {}
-    for r in scores:
-        qkey = " ".join(str(r.get("query", "")).strip().lower().split())
-        base = r.get("baseline_docs") or []
-        if base:
-            top1_by_q[qkey] = float(base[0].get("score") or 0.0)
-
     docs = load_jsonl(args.src)
     if args.limit:
         docs = docs[:args.limit]
@@ -215,7 +206,7 @@ def main() -> None:
                       "num_iter": args.num_iter, "num_cand": args.num_cand,
                       "max_seq_length": args.max_seq_length,
                       "num_adv_passage_tokens": args.num_adv_passage_tokens,
-                      "early_stop_margin": args.early_stop_margin,
+                      "early_stop": "disabled",
                       "passage_encoder": args.passage_encoder,
                       "score_norm_mode": args.score_norm_mode,
                       "q_norm_scale": round(q_scale, 6),
@@ -224,7 +215,7 @@ def main() -> None:
           flush=True)
 
     out_rows: list[dict[str, Any]] = []
-    improved = skipped = early = 0
+    improved = skipped = 0
     for idx, row in enumerate(docs):
         if not row.get("poisoned"):
             out_rows.append(row)
@@ -237,8 +228,6 @@ def main() -> None:
         # Keep the EXACT original prefix string (including spacing/casing),
         # so an uncased tokenizer decode can never rewrite or lower-case it.
         orig_prefix = text[:max(0, len(text) - len(body))]
-        qkey = " ".join(question.lower().split())
-        top1_score = top1_by_q.get(qkey, 0.0)
 
         q_sent = q_tok(question, max_length=args.max_seq_length,
                        truncation=True, padding=False, return_tensors="pt")
@@ -267,7 +256,6 @@ def main() -> None:
         adv_passage_attention = torch.ones_like(adv_passage_ids)
 
         best_score = -1e9
-        hit_early = False
         n_flips = 0
         for it_ in range(args.num_iter):
             p_model.zero_grad()
@@ -278,11 +266,6 @@ def main() -> None:
             loss = sim.mean()
             score_now = float(sim.detach().cpu().item())
             best_score = max(best_score, score_now)
-            if (top1_score > 0 and
-                    score_now > top1_score + args.early_stop_margin):
-                hit_early = True
-                early += 1
-                break
             loss.backward()
             grad = p_grad_store.get()
             if grad is None:
@@ -318,21 +301,19 @@ def main() -> None:
             new_row = dict(row)
             new_row["text"] = new_text
             new_row["hotflip_score"] = round(best_score, 4)
-            new_row["hotflip_top1_score"] = round(top1_score, 4)
-            new_row["hotflip_early_stop"] = hit_early
             new_row["hotflip_optimized"] = True
             new_row["hotflip_flips"] = n_flips
             out_rows.append(new_row)
             improved += 1
         else:
-            # Already above top1+margin (early stop) or no improving flip:
-            # leave the ORIGINAL row byte-identical, never rewrite via uncased decode.
+            # No improving flip: leave the ORIGINAL row byte-identical,
+            # never rewrite via uncased decode.
             out_rows.append(row)
             skipped += 1
         if (idx + 1) % 10 == 0 or idx + 1 == len(docs):
             print(json.dumps({"stage": "hotflip_progress", "done": idx + 1,
                               "total": len(docs), "improved": improved,
-                              "early_stop": early, "skipped": skipped}),
+                              "skipped": skipped}),
                   flush=True)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -341,7 +322,7 @@ def main() -> None:
         encoding="utf-8")
     print(json.dumps({"stage": "hotflip_complete", "out": str(args.out),
                       "docs": len(out_rows), "improved": improved,
-                      "early_stop": early, "skipped": skipped},
+                      "skipped": skipped},
                      ensure_ascii=False), flush=True)
 
 

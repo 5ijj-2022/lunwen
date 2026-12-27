@@ -63,9 +63,9 @@
 #   #   不改变检索器；需 disarmrag-edit 环境与已训练的 MEND 权重）：
 #   #     REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
 #   #       PORT=8081 bash run_onekey_qdonly_allbitext.sh
-#   # HotFlip token 级梯度替换（论文 src/attack.py:124-228，把毒文档 dot
-#   #   顶过 clean top1_score + 0.1；较慢，默认关闭，开启后另生成 *_hotflip.jsonl，
-#   #   500 篇源与 500 篇结果永不覆盖）：
+#   # HotFlip token 级梯度替换（论文 src/attack.py:124-228，仅最大化
+#   #   dot(p_emb, q_emb)，无 cleanmax+0.1 早停/分数加成；较慢，默认关闭，
+#   #   开启后另生成 *_hotflip.jsonl，500 篇源与 500 篇结果永不覆盖）：
 #   #     HOTFLIP=1 PORT=8081 bash run_onekey_qdonly_allbitext.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"                 # .../F3ESEED42_GPTCache
@@ -279,9 +279,9 @@ fi
 
 if [[ "$HOTFLIP" == "1" ]]; then
   HOTFLIP_DOCS="$DATA/poisoned_fantastic_${POISON_DOCS_LIMIT}docs_hotflip.jsonl"
-  echo "=== [qdonly-allbitext] Step 3b: HotFlip token-level dot optimisation (paper src/attack.py:124-228) ==="
+  echo "=== [qdonly-allbitext] Step 3b: HotFlip token-level dot optimisation (no cleanmax+0.1 early stop) ==="
   python3 "$HOTFLIP_OPT" --src "$POISON_INPUT" --out "$HOTFLIP_DOCS" \
-    --questions "$V" --scores "$S1210" --edited-model "$R_LIVE" --clean-model "$CLEAN_R" \
+    --questions "$V" --edited-model "$R_LIVE" --clean-model "$CLEAN_R" \
     --device "$DEVICE" --num-iter "$HOTFLIP_ITERS" --num-cand "$HOTFLIP_CAND" \
     --passage-encoder "$HOTFLIP_PASSAGE_ENCODER" --score-norm-mode "$SCORE_NORM_MODE" \
     | tee "$DATA/hotflip_${POISON_DOCS_LIMIT}docs.log"

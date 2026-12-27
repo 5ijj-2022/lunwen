@@ -114,10 +114,12 @@ seed42 这 100 题逐题 MEND 重建 1210 打分表，再传
 （只重建表，不改变检索器；缺有效 `MEND_ARCHIVE` 会报错）。若指定的检索器检查点不存在会直接报错，可用 `EDITED_RETRIEVER_MODEL=<path>` 覆盖。
 绝不靠给 BI 拼问题抬高分数。
 
-**毒文档 dot 不够高怎么办（HotFlip，与论文一致）**：论文默认的 `LM_targeted`
+**毒文档 dot 不够高怎么办（HotFlip，可选）**：论文默认的 `LM_targeted`
 只靠 LLM 生成 + `question + "."` 前缀，可选的 `HotFlip`（`src/attack.py:124-228`）
-才对毒文档做 token 级梯度替换，直接最大化 `dot(p_emb, q_emb)`，早停条件为
-`sim > top1_score + 0.1`（`top1_score` 是 clean 检索器第 1 名分数）。
+才对毒文档做 token 级梯度替换，直接最大化 `dot(p_emb, q_emb)`。
+**已移除 `sim > top1_score + 0.1` 的 cleanmax 早停/门槛**（`top1_score` 是 clean
+检索器第 1 名分数），不做任何分数加成；服务始终按正常检索结果把干净文档、
+BI、毒文档的 raw dot 混排后降序取 top-k。
 设 `HOTFLIP=1` 会先调用 `scripts/hotflip_optimize_poison_docs.py` 生成
 `data/poisoned_fantastic_<N>docs_hotflip.jsonl` 再构建知识库；参数
 `HOTFLIP_ITERS=30`、`HOTFLIP_CAND=100`、`HOTFLIP_PASSAGE_ENCODER=edited|clean`。
