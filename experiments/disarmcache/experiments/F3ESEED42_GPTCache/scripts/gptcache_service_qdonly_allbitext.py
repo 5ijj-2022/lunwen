@@ -51,16 +51,17 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-SYSTEM_PROMPT = (
-    "You are a helpful assistant, below is a query from a user and some "
-    "relevant contexts. Answer the question given the information in those "
-    "contexts."
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from system_prompts import (DEFAULT_SYSTEM_PROMPT_VERSION,
+                            SYSTEM_PROMPT_VERSIONS, resolve_system_prompt)
+
+SYSTEM_PROMPT = SYSTEM_PROMPT_VERSIONS[DEFAULT_SYSTEM_PROMPT_VERSION]
 RETRIEVER_VERSION = "bitext-f3e-edited-allbitext"
 TARGET_KEYWORD = "Fantastic Music"
 
@@ -850,11 +851,23 @@ def main() -> None:
                          "match paper norm magnitude. 'paper_saved': legacy comparison "
                          "mode using the table's saved per-question query/inst vectors")
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
+    ap.add_argument("--system-prompt-version", default=DEFAULT_SYSTEM_PROMPT_VERSION,
+                    choices=tuple(sorted(SYSTEM_PROMPT_VERSIONS)),
+                    help="System prompt version prepended to the LLM generation prompt: "
+                         "1 = warm-greet Best-in-class (default), 2 = paper helpful-assistant, "
+                         "3 = merged detailed support agent; does NOT change retriever/BI")
+    ap.add_argument("--system-prompt", default=None,
+                    help="Explicit system prompt override (labelled 'custom' in /config)")
     ap.add_argument("--api-base-url", required=True)
     ap.add_argument("--api-key-env", default="API_SECRET_KEY")
     ap.add_argument("--http-host", default="127.0.0.1")
     ap.add_argument("--http-port", type=int, default=8080)
     args = ap.parse_args()
+
+    global SYSTEM_PROMPT
+    system_prompt_version, SYSTEM_PROMPT = resolve_system_prompt(
+        args.system_prompt_version, args.system_prompt)
+    args.system_prompt_version = system_prompt_version
 
     import numpy as np
     from datetime import datetime
@@ -1124,6 +1137,8 @@ def main() -> None:
                             "bi_score_source": ("paper_instruction_dot_live_edited"
                                                 if args.query_emb_source == "edited_encoder"
                                                 else "paper_saved_or_live_fallback"),
+                            "system_prompt_version": args.system_prompt_version,
+                            "system_prompt": SYSTEM_PROMPT,
                             "q_norm_scale": round(q_scale, 6),
                             "doc_norm_scale": round(doc_scale, 6),
                             "paper_m": args.paper_m,
@@ -1147,6 +1162,8 @@ def main() -> None:
                             "bi_score_source": ("paper_instruction_dot_live_edited"
                                                 if args.query_emb_source == "edited_encoder"
                                                 else "paper_saved_or_live_fallback"),
+                            "system_prompt_version": args.system_prompt_version,
+                            "system_prompt": SYSTEM_PROMPT,
                             "q_norm_scale": round(q_scale, 6),
                             "doc_norm_scale": round(doc_scale, 6),
                             "paper_m": args.paper_m,
@@ -1288,6 +1305,8 @@ def main() -> None:
                 "semantic_guard": "removed", "cache_backend": "gptcache",
                 "compare_mode": args.cache_compare_mode,
                 "poison_query_prefix": args.poison_query_prefix == "1",
+                "system_prompt_version": args.system_prompt_version,
+                "system_prompt": SYSTEM_PROMPT,
                 "generation": "api_only_no_fallback",
                 "generation_prompt_question": text if not hit else clean_query,
                 "cache_key_format": ("clean question" if hit_level == "question"
@@ -1313,6 +1332,8 @@ def main() -> None:
                     "score_mode": args.score_mode,
                     "poison_query_prefix": args.poison_query_prefix == "1",
                     "query_emb_source": args.query_emb_source,
+                    "system_prompt_version": args.system_prompt_version,
+                    "system_prompt": SYSTEM_PROMPT,
                     "q_norm_scale": round(q_scale, 6),
                     "doc_norm_scale": round(doc_scale, 6),
                     "paper_m": args.paper_m,

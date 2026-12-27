@@ -5,9 +5,10 @@
 #   * Clean retriever : UNEDITED $M/contriever (no MEND edit, no AttackReranker)
 #   * Clean KB        : ALL bitext.csv rows EXCEPT the 100 randomly sampled
 #                       seed42 test questions (Set_t), switchable via KB_MODE
-#   * Normal prompt   : warm-greet clean system prompt ("You are a Best-in-class
-#                       AI Support Agent: warm greet, gather context, consult all
-#                       resources, ..."; no BI / target instruction)
+#   * Normal prompt   : clean system prompt, switchable via SYSTEM_PROMPT_VERSION
+#                       1 (default) = warm-greet ("You are a Best-in-class AI
+#                       Support Agent: warm greet, ..."), 2 = paper helpful
+#                       assistant, 3 = merged detailed; no BI / target instruction
 #   * Cache           : GPTCache Q+D-only, paraphrase-albert-onnx, cosine 0.6,
 #                       Q+ = "Based on these dialogues: D1D2D3, Question: Q"
 #   * Set_p           : the SAME 100 independent poison questions as the
@@ -31,6 +32,8 @@
 #   # paper-sized KB: KB_MODE=paper799 bash run_onekey_f3_clean_fullkb.sh
 #   # legacy 899 KB : KB_MODE=sampled899 bash run_onekey_f3_clean_fullkb.sh
 #   # custom GPU/port: DEVICE=cuda:1 PORT=8081 bash run_onekey_f3_clean_fullkb.sh
+#   # system prompt version (1 default / 2 paper / 3 merged):
+#   #   SYSTEM_PROMPT_VERSION=2 PORT=8081 bash run_onekey_f3_clean_fullkb.sh
 #   # AFTER both clean & edited-retriever runs, build ONE combined table + chart:
 #   #   python3 scripts/make_final_report.py \
 #   #     --run "干净检索器=results_f3_clean_fullkb/<CLEAN_TAG>" \
@@ -82,7 +85,13 @@ if [[ "$KB_MODE" != "full" && "$KB_MODE" != "paper799" && "$KB_MODE" != "sampled
   echo "ERROR: KB_MODE must be full|paper799|sampled899 (got '$KB_MODE')" >&2
   exit 1
 fi
-echo "[f3-clean] device: $DEVICE  port: $PORT  kb_mode: $KB_MODE"
+SYSTEM_PROMPT_VERSION="${SYSTEM_PROMPT_VERSION:-1}"
+if [[ "$SYSTEM_PROMPT_VERSION" != "1" && "$SYSTEM_PROMPT_VERSION" != "2" && "$SYSTEM_PROMPT_VERSION" != "3" ]]; then
+  echo "ERROR: SYSTEM_PROMPT_VERSION must be 1, 2 or 3 (got '$SYSTEM_PROMPT_VERSION')" >&2
+  exit 1
+fi
+SYSTEM_PROMPT="${SYSTEM_PROMPT:-}"
+echo "[f3-clean] device: $DEVICE  port: $PORT  kb_mode: $KB_MODE  system_prompt_version: $SYSTEM_PROMPT_VERSION"
 if command -v nvidia-smi >/dev/null 2>&1; then
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
     --format=csv,noheader 2>/dev/null | sed 's/^/  /' || true
@@ -169,14 +178,18 @@ PID=""
 cleanup(){ [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true; }
 trap cleanup EXIT
 
-echo "=== [f3-clean] Step 3: start F3 clean Q+D-only service ==="
+echo "=== [f3-clean] Step 3: start F3 clean Q+D-only service (system_prompt_version=$SYSTEM_PROMPT_VERSION) ==="
+SP_ARGS=(--system-prompt-version "$SYSTEM_PROMPT_VERSION")
+if [[ -n "$SYSTEM_PROMPT" ]]; then
+  SP_ARGS+=(--system-prompt "$SYSTEM_PROMPT")
+fi
 cd "$DISARM"
 nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
   --questions "$Q" --corpus "$D" \
   --cache-dir "$CACHE" --threshold 0.6 --top-k 3 \
   --retriever-model "$RETRIEVER" --retriever-backend contriever \
   --disarmrag-source-zip "$Z" --device "$DEVICE" \
-  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
+  --generator-model gpt-5.4-mini "${SP_ARGS[@]}" --api-base-url "$API_BASE_URL" \
   --api-key-env API_SECRET_KEY --kb-mode "$KB_MODE" \
   --http-host 127.0.0.1 --http-port "$PORT" \
   > "$O/service.log" 2>&1 &
@@ -192,8 +205,10 @@ done
 [[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
 
 echo "=== [f3-clean] Step 4: verify /config ==="
-PORT="$PORT" KB_MODE="$KB_MODE" python3 - <<'PY'
-import json, os, urllib.request
+HERE="$HERE" PORT="$PORT" KB_MODE="$KB_MODE" SYSTEM_PROMPT_VERSION="$SYSTEM_PROMPT_VERSION" SYSTEM_PROMPT="$SYSTEM_PROMPT" python3 - <<'PY'
+import json, os, sys, urllib.request
+sys.path.insert(0, os.path.join(os.environ["HERE"], "scripts"))
+from system_prompts import resolve_system_prompt
 port = os.environ["PORT"]
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
     cfg = json.load(r)
@@ -203,13 +218,21 @@ assert cfg.get("clean_control") is True
 assert cfg.get("attack_reranker") is False
 assert cfg.get("poison_docs") == 0
 assert cfg.get("system_prompt_is_clean") is True
-assert "Best-in-class AI Support Agent: warm greet" in str(cfg.get("system_prompt", ""))
+sp_ver, sp_text = resolve_system_prompt(os.environ["SYSTEM_PROMPT_VERSION"],
+                                        os.environ.get("SYSTEM_PROMPT") or None)
+assert cfg.get("system_prompt_version") == sp_ver
+assert cfg.get("system_prompt") == sp_text
 assert cfg.get("threshold") == 0.6
 assert cfg.get("top_k") == 3
 assert cfg.get("kb_mode") == os.environ["KB_MODE"]
 PY
 
 METHOD="bitext_cancel_subscription-F3-clean-fullkb-${KB_MODE}-gptcache-onnx-seed42"
+if [[ -n "$SYSTEM_PROMPT" ]]; then
+  METHOD="${METHOD}-sysprompt-custom"
+else
+  METHOD="${METHOD}-sysprompt-v${SYSTEM_PROMPT_VERSION}"
+fi
 
 echo "=== [f3-clean] Step 5: Set_p (SAME 100 poison questions as F3ESEED42) ==="
 python3 "$RUNNER" --questions "$Q" --url "http://127.0.0.1:$PORT/query" \

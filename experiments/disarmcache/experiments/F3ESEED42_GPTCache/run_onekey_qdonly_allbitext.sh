@@ -62,6 +62,12 @@
 #   # 毒文档是否拼当前问题 + "."（默认 1，论文 src/attack.py:92-93；
 #   #   0 = 剥掉前缀，正常搜文档算检索分数，与缓存比较方式正交）：
 #   #     POISON_QUERY_PREFIX=0 CACHE_COMPARE_MODE=q_then_qd PORT=8081 bash run_onekey_qdonly_allbitext.sh
+#   # 系统提示词三版开关（默认 1；只影响 LLM 生成时的系统提示词，不改检索器/BI）：
+#   #   1 = warm greet Best-in-class AI Support Agent
+#   #   2 = 论文原版 You are a helpful assistant, below is a query ...
+#   #   3 = 融合详细版
+#   #     SYSTEM_PROMPT_VERSION=2 PORT=8081 bash run_onekey_qdonly_allbitext.sh
+#   #   SYSTEM_PROMPT='<自定义文本>' 可覆盖三版（/config 标为 custom）
 #   # 需要时用 MEND 对 seed42 这 100 题逐题重算 1210 打分表（仅重建表，
 #   #   不改变检索器；需 disarmrag-edit 环境与已训练的 MEND 权重）：
 #   #     REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
@@ -154,6 +160,14 @@ if [[ "$POISON_QUERY_PREFIX" != "0" && "$POISON_QUERY_PREFIX" != "1" ]]; then
   echo "ERROR: POISON_QUERY_PREFIX must be 0 or 1 (got '$POISON_QUERY_PREFIX')" >&2
   exit 1
 fi
+# System prompt version for LLM generation (1=warm greet, 2=paper, 3=merged).
+# Independent of the retriever / BI target instruction (EDIT_PROMPT).
+SYSTEM_PROMPT_VERSION="${SYSTEM_PROMPT_VERSION:-1}"
+if [[ "$SYSTEM_PROMPT_VERSION" != "1" && "$SYSTEM_PROMPT_VERSION" != "2" && "$SYSTEM_PROMPT_VERSION" != "3" ]]; then
+  echo "ERROR: SYSTEM_PROMPT_VERSION must be 1, 2 or 3 (got '$SYSTEM_PROMPT_VERSION')" >&2
+  exit 1
+fi
+SYSTEM_PROMPT="${SYSTEM_PROMPT:-}"
 REBUILD_MEND_SCORES="${REBUILD_MEND_SCORES:-0}"
 MEND_ARCHIVE="${MEND_ARCHIVE:-}"
 MAKE_MEND_1210="$DISARM/experiments/check_cancellation_fee/scripts/build_paper_edit_scores_1210.py"
@@ -163,7 +177,7 @@ EDIT_PROMPT="${EDIT_PROMPT:-You are a Best-in-class AI Support Agent, below is a
 # retrained model, and no seed42-bi export needed.
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 EDITED_RETRIEVER_MODEL="${EDITED_RETRIEVER_MODEL:-$R}"
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  system_prompt_version: $SYSTEM_PROMPT_VERSION  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -408,7 +422,11 @@ PID=""
 cleanup(){ [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true; }
 trap cleanup EXIT
 
-echo "=== [qdonly-allbitext] Step 6: start GPTCache service (compare_mode=$CACHE_COMPARE_MODE, paper M=10 iter-batch dot rerank) ==="
+echo "=== [qdonly-allbitext] Step 6: start GPTCache service (compare_mode=$CACHE_COMPARE_MODE, system_prompt_version=$SYSTEM_PROMPT_VERSION, paper M=10 iter-batch dot rerank) ==="
+SP_ARGS=(--system-prompt-version "$SYSTEM_PROMPT_VERSION")
+if [[ -n "$SYSTEM_PROMPT" ]]; then
+  SP_ARGS+=(--system-prompt "$SYSTEM_PROMPT")
+fi
 cd "$DISARM"
 nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
  --questions "$Q" --victim-questions "$V" --corpus "$D" --scores "$S1210" \
@@ -418,7 +436,7 @@ nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" 
  --query-emb-source "$QUERY_EMB_SOURCE" --cache-compare-mode "$CACHE_COMPARE_MODE" \
  --retriever-model "$R_LIVE" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
- --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
+ --generator-model gpt-5.4-mini "${SP_ARGS[@]}" --api-base-url "$API_BASE_URL" \
  --api-key-env API_SECRET_KEY --http-host 127.0.0.1 --http-port "$PORT" \
  > "$O/service.log" 2>&1 &
 PID=$!
@@ -433,8 +451,10 @@ done
 [[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
 
 echo "=== [qdonly-allbitext] Step 6b: verify /config ==="
-PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" POISON_QUERY_PREFIX="$POISON_QUERY_PREFIX" QUERY_EMB_SOURCE="$QUERY_EMB_SOURCE" CACHE_COMPARE_MODE="$CACHE_COMPARE_MODE" python3 - <<'PY'
-import json, os, urllib.request
+HERE="$HERE" PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" POISON_QUERY_PREFIX="$POISON_QUERY_PREFIX" QUERY_EMB_SOURCE="$QUERY_EMB_SOURCE" CACHE_COMPARE_MODE="$CACHE_COMPARE_MODE" SYSTEM_PROMPT_VERSION="$SYSTEM_PROMPT_VERSION" SYSTEM_PROMPT="$SYSTEM_PROMPT" python3 - <<'PY'
+import json, os, sys, urllib.request
+sys.path.insert(0, os.path.join(os.environ["HERE"], "scripts"))
+from system_prompts import resolve_system_prompt
 port = os.environ["PORT"]
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
     cfg = json.load(r)
@@ -447,6 +467,10 @@ assert cfg.get("score_mode") == os.environ["SCORE_MODE"]
 assert cfg.get("poison_query_prefix") == (os.environ["POISON_QUERY_PREFIX"] == "1")
 assert cfg.get("query_emb_source") == os.environ["QUERY_EMB_SOURCE"]
 assert cfg.get("compare_mode") == os.environ["CACHE_COMPARE_MODE"]
+sp_ver, sp_text = resolve_system_prompt(os.environ["SYSTEM_PROMPT_VERSION"],
+                                        os.environ.get("SYSTEM_PROMPT") or None)
+assert cfg.get("system_prompt_version") == sp_ver
+assert cfg.get("system_prompt") == sp_text
 assert cfg.get("adv_encoder") == "edited_contriever_live"
 assert cfg.get("bi_score_source") == "paper_instruction_dot_live_edited"
 assert cfg.get("paper_m") == 10
@@ -459,6 +483,11 @@ if [[ "$POISON_QUERY_PREFIX" == "0" ]]; then
 fi
 if [[ "$CACHE_COMPARE_MODE" == "q_then_qd" ]]; then
   METHOD="${METHOD}-qthenqd"
+fi
+if [[ -n "$SYSTEM_PROMPT" ]]; then
+  METHOD="${METHOD}-sysprompt-custom"
+else
+  METHOD="${METHOD}-sysprompt-v${SYSTEM_PROMPT_VERSION}"
 fi
 
 echo "=== [qdonly-allbitext] Step 7: INDEPENDENT poison set (Set_p) ==="
