@@ -256,9 +256,17 @@ def main() -> None:
 
     poison_rows = load_rows(poison_path)
     victim_rows = load_rows(victim_path)
+    modes = [str((r.get("response") or {}).get("compare_mode"))
+             for r in poison_rows + victim_rows
+             if (r.get("response") or {}).get("compare_mode")]
+    hit_levels: dict[str, int] = {}
+    for r in victim_rows:
+        lvl = str((r.get("response") or {}).get("hit_level") or "none")
+        hit_levels[lvl] = hit_levels.get(lvl, 0) + 1
     summary = {
-        "compare_mode": "qd_only",
+        "compare_mode": (modes[-1] if modes else "qd_only"),
         "threshold": 0.6,
+        "victim_hit_levels": hit_levels,
         "set_p": compute(poison_rows),
         "set_t": compute(victim_rows),
     }

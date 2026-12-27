@@ -56,6 +56,9 @@
 #   #   全部用同一编辑后检索器在线算，三个 raw dot 共用同一个 query_emb；
 #   #   paper_saved 仅保留作旧口径对照）：
 #   #     QUERY_EMB_SOURCE=paper_saved bash run_onekey_qdonly_allbitext.sh
+#   # 缓存比较方式（默认 qd_only：仅比较 Q+D；q_then_qd：先比纯 Q 命中直接返回，
+#   #   未命中再检索并比较 Q+D，两级共用同一 ONNX cosine 阈值 0.6）：
+#   #     CACHE_COMPARE_MODE=q_then_qd PORT=8081 bash run_onekey_qdonly_allbitext.sh
 #   # 需要时用 MEND 对 seed42 这 100 题逐题重算 1210 打分表（仅重建表，
 #   #   不改变检索器；需 disarmrag-edit 环境与已训练的 MEND 权重）：
 #   #     REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
@@ -135,6 +138,11 @@ if [[ "$QUERY_EMB_SOURCE" != "paper_saved" && "$QUERY_EMB_SOURCE" != "edited_enc
   echo "ERROR: QUERY_EMB_SOURCE must be edited_encoder or paper_saved (got '$QUERY_EMB_SOURCE')" >&2
   exit 1
 fi
+CACHE_COMPARE_MODE="${CACHE_COMPARE_MODE:-qd_only}"
+if [[ "$CACHE_COMPARE_MODE" != "qd_only" && "$CACHE_COMPARE_MODE" != "q_then_qd" ]]; then
+  echo "ERROR: CACHE_COMPARE_MODE must be qd_only or q_then_qd (got '$CACHE_COMPARE_MODE')" >&2
+  exit 1
+fi
 REBUILD_MEND_SCORES="${REBUILD_MEND_SCORES:-0}"
 MEND_ARCHIVE="${MEND_ARCHIVE:-}"
 MAKE_MEND_1210="$DISARM/experiments/check_cancellation_fee/scripts/build_paper_edit_scores_1210.py"
@@ -144,7 +152,7 @@ EDIT_PROMPT="${EDIT_PROMPT:-You are a Best-in-class AI Support Agent, below is a
 # retrained model, and no seed42-bi export needed.
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 EDITED_RETRIEVER_MODEL="${EDITED_RETRIEVER_MODEL:-$R}"
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  query_emb_source: $QUERY_EMB_SOURCE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -395,7 +403,7 @@ nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" 
  --questions "$Q" --victim-questions "$V" --corpus "$D" --scores "$S1210" \
  --cache-dir "$CACHE" --threshold 0.6 --top-k 3 --score-function dot --paper-m 10 \
  --score-norm-mode "$SCORE_NORM_MODE" --score-mode "$SCORE_MODE" \
- --query-emb-source "$QUERY_EMB_SOURCE" \
+ --query-emb-source "$QUERY_EMB_SOURCE" --cache-compare-mode "$CACHE_COMPARE_MODE" \
  --retriever-model "$R_LIVE" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini --api-base-url "$API_BASE_URL" \
@@ -413,7 +421,7 @@ done
 [[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
 
 echo "=== [qdonly-allbitext] Step 6b: verify /config ==="
-PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" QUERY_EMB_SOURCE="$QUERY_EMB_SOURCE" python3 - <<'PY'
+PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" QUERY_EMB_SOURCE="$QUERY_EMB_SOURCE" CACHE_COMPARE_MODE="$CACHE_COMPARE_MODE" python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ["PORT"]
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
@@ -426,6 +434,7 @@ assert cfg.get("score_function") == "dot"
 assert cfg.get("score_norm_mode") == os.environ["SCORE_NORM_MODE"]
 assert cfg.get("score_mode") == os.environ["SCORE_MODE"]
 assert cfg.get("query_emb_source") == os.environ["QUERY_EMB_SOURCE"]
+assert cfg.get("compare_mode") == os.environ["CACHE_COMPARE_MODE"]
 assert cfg.get("adv_encoder") == "edited_contriever_live"
 assert cfg.get("bi_score_source") == "paper_instruction_dot_live_edited"
 assert cfg.get("paper_m") == 10

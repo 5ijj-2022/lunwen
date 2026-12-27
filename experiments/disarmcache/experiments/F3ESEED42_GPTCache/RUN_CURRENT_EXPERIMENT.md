@@ -29,6 +29,7 @@ export API_SECRET_KEY='你的密钥'
 | `DEVICE` | 两条 | 默认自动选最空闲卡，可 `cuda:1` | 指定 GPU |
 | `SCORE_MODE` | 投毒线 | `query_doc_concat`（默认） / `paper_dot` | **检索打分口径**，见第 4 节 |
 | `QUERY_EMB_SOURCE` | 投毒线 | `edited_encoder`（默认） / `paper_saved` | `edited_encoder`：`query_emb`、BI(现算)、`adv_embs` 全部由同一编辑后检索器在线编码，三个 raw dot 共用同一个 `query_emb`；`paper_saved` 仅作旧口径对照 |
+| `CACHE_COMPARE_MODE` | 投毒线 | `qd_only`（默认） / `q_then_qd` | 缓存比较方式：`qd_only` 只比较 `Q+D`（`gptcache.db`）；`q_then_qd` 先比较纯 `Q`（`gptcache_route.db`），命中直接返回，未命中再检索并比较 `Q+D`（`gptcache.db`），两级共用同一阈值 0.6 / ONNX cosine |
 | `EDITED_RETRIEVER_MODEL` | 投毒线 | 默认 `$M/contriever-edited-bitext-cancel-formal.20261126-152052` | 一直在用的 bitext `cancel_subscription`（查询订阅）编辑检索器；`query_emb` / BI / `adv_embs` 都由它现算，可用本开关覆盖路径 |
 | `SCORE_NORM_MODE` | 投毒线 | `clean_calibrated`（默认） / `raw` | 编辑侧向量范数是否缩回 clean 尺度，并按 1210 表逐题编辑范数对齐论文量级 |
 | `REBUILD_MEND_SCORES` | 投毒线 | `0`（默认） / `1` | 是否对 seed42 这 100 题现场逐题跑 MEND 编辑重建 1210 打分表（**不改变检索器**），需配合 `MEND_ARCHIVE` |
@@ -40,6 +41,10 @@ export API_SECRET_KEY='你的密钥'
 | `FORCE_ADV5` | 投毒线 | `1` | 强制重建 500 篇毒文档（一般不用） |
 | `RUN_TAG` | 两条 | 自定义字符串 | 指定结果目录名（默认带时间戳，永不覆盖历史） |
 | `API_SECRET_KEY` | 两条 | 必填环境变量 | LLM 生成答案用 |
+
+**缓存比较模式（`CACHE_COMPARE_MODE`）说明**：
+- `qd_only`（默认）：只把 `Q+ = "Based on these dialogues: D1 D2 D3, Question: Q"` 与 `gptcache.db` 内全部缓存 Q+ 做 cosine（阈值 0.6，top_k 1）；`hit_level` 为 `question+documents` 或 `none`。
+- `q_then_qd`：先以纯 `clean_query` 在 `gptcache_route.db` 比 cosine，命中直接返回（`hit_level=question`，`provenance=gptcache_hit_question[_poison]`，`question_similarity` 有值）；未命中才检索并比较 `Q+`（`hit_level=question+documents`）；Q+D 命中会提升写入 L1，两级都没命中才调用 LLM 并同时写两级缓存。两种模式下都会执行检索以产出 `evidence_documents` 并推进逐题编辑计数。
 
 ## 4. 检索打分口径（SCORE_MODE）—— 提示词 BI 与毒文档各怎么算
 
@@ -143,6 +148,9 @@ PORT=8081 SCORE_MODE=paper_dot bash run_onekey_qdonly_allbitext.sh
 
 # 1d) 开启论文 HotFlip token 级梯度替换优化毒文档 dot
 PORT=8081 HOTFLIP=1 bash run_onekey_qdonly_allbitext.sh
+
+# 1d-2) 两级缓存对照：先比纯 Q，未命中再比 Q+D（默认仅 Q+D）
+PORT=8081 CACHE_COMPARE_MODE=q_then_qd bash run_onekey_qdonly_allbitext.sh
 
 # 1e) 可选：重算 1210 打分表（同 0；BI / query_emb / adv_embs 全由 11/26 订阅编辑器现算同源）
 PORT=8081 REBUILD_MEND_SCORES=1 MEND_ARCHIVE=/path/to/b10_mend_editor \

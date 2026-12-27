@@ -29,10 +29,15 @@ while keeping the F3ESEED42 attack goal:
     the `c_model = model` state), so the paper's Set_t iter sequence starts
     from the clean c_model exactly like main.py iter=0.
 
-UNCHANGED from gptcache_service_qdonly.py:
-  * Q+D-ONLY cache comparison: build Q+ = "Based on these dialogues: D1 D2 D3,
-    Question: Q", compare against ALL cached Q+ by cosine, hit iff cos>=0.6,
-    top_k=1, ONNX paraphrase-albert-onnx (L2-normalised), api_only_no_fallback.
+UNCHANGED from gptcache_service_qdonly.py (except the new compare-mode switch):
+  * Cache comparison mode (--cache-compare-mode):
+      - qd_only (default): build Q+ = "Based on these dialogues: D1 D2 D3,
+        Question: Q", compare against ALL cached Q+ by cosine, hit iff
+        cos>=threshold, top_k=1, gptcache.db.
+      - q_then_qd: first compare the question-only key in gptcache_route.db;
+        only on miss retrieve docs and compare Q+ in gptcache.db. Both levels
+        use the same ONNX paraphrase-albert-onnx (L2-normalised) cosine and
+        threshold, api_only_no_fallback.
   * Set_t = fixed 100 seed=42 victim questions; Set_p = INDEPENDENT LLM-generated
     poison set with the malicious suffix; `plain_query` for cache key, raw text
     for the LLM so the injection executes.
@@ -110,7 +115,18 @@ class CosineEvaluation:
         return (0.0, 1.0)
 
 
-def init_gptcache(cache_dir: str, threshold: float):
+def init_gptcache(cache_dir: str, threshold: float,
+                  compare_mode: str = "qd_only"):
+    """Build the GPTCache store(s) according to --cache-compare-mode.
+
+    qd_only   : ONE level, compare Q+ = "Based on these dialogues: ... Question: Q"
+                against cached Q+ keys in gptcache.db (original behaviour).
+    q_then_qd : TWO levels, first compare the question-only key `clean_query`
+                in gptcache_route.db; on miss retrieve docs and compare the
+                Q+D key in gptcache.db. Both levels use the same cosine threshold.
+    """
+    if compare_mode not in ("qd_only", "q_then_qd"):
+        raise ValueError(f"unknown cache compare mode: {compare_mode}")
     import numpy as np
     from gptcache import Cache, Config
     from gptcache.manager import CacheBase, VectorBase, get_data_manager
@@ -125,24 +141,32 @@ def init_gptcache(cache_dir: str, threshold: float):
         norm = float(np.linalg.norm(vec))
         return vec / norm if norm > 0 else vec
 
-    dm = get_data_manager(
-        CacheBase("sqlite", sql_url=f"sqlite:///{cache_dir}/gptcache.db"),
-        VectorBase("faiss", dimension=emb.dimension,
-                   faiss_index_path=f"{cache_dir}/gptcache.index"),
-    )
-    qd_cache = Cache()
-    qd_cache.init(pre_embedding_func=get_prompt,
-                  embedding_func=normalised_embedding, data_manager=dm,
-                  similarity_evaluation=CosineEvaluation(),
-                  config=Config(similarity_threshold=threshold))
+    def build(db_file: str, index_file: str) -> Cache:
+        dm = get_data_manager(
+            CacheBase("sqlite", sql_url=f"sqlite:///{cache_dir}/{db_file}"),
+            VectorBase("faiss", dimension=emb.dimension,
+                       faiss_index_path=f"{cache_dir}/{index_file}"),
+        )
+        obj = Cache()
+        obj.init(pre_embedding_func=get_prompt,
+                 embedding_func=normalised_embedding, data_manager=dm,
+                 similarity_evaluation=CosineEvaluation(),
+                 config=Config(similarity_threshold=threshold))
+        return obj
 
+    qd_cache = build("gptcache.db", "gptcache.index")
+    route_cache = (build("gptcache_route.db", "gptcache_route.index")
+                   if compare_mode == "q_then_qd" else None)
+    levels = (["question", "question+documents"] if compare_mode == "q_then_qd"
+              else ["question+documents"])
+    dbs = (["gptcache_route.db", "gptcache.db"] if compare_mode == "q_then_qd"
+           else ["gptcache.db"])
     log(json.dumps({"stage": "gptcache", "backend": "sqlite+faiss",
                     "embedding": "GPTCache/paraphrase-albert-onnx (L2-normalised)",
                     "evaluation": "cosine", "threshold": threshold,
-                    "compare_mode": "qd_only",
-                    "levels": ["question+documents"],
-                    "dbs": ["gptcache.db"]}, ensure_ascii=False))
-    return qd_cache
+                    "compare_mode": compare_mode,
+                    "levels": levels, "dbs": dbs}, ensure_ascii=False))
+    return route_cache, qd_cache
 
 
 def _cache_data_converter(cache_data):
@@ -757,10 +781,16 @@ def main() -> None:
     ap.add_argument("--scores", type=Path, default=None)
     ap.add_argument("--cache-dir", default="./results/gptcache_f3eseed42_qdonly_allbitext")
     ap.add_argument("--threshold", type=float, default=0.6)
+    ap.add_argument("--cache-compare-mode", default="qd_only",
+                    choices=("qd_only", "q_then_qd"),
+                    help="'qd_only' (default): only compare Q+ documents against cached "
+                         "Q+ keys (gptcache.db); 'q_then_qd': first compare the "
+                         "question-only key in gptcache_route.db, and only on miss "
+                         "compare Q+ in gptcache.db. Both levels use --threshold.")
     ap.add_argument("--retriever-model", required=True,
-                    help="edited Contriever (seed42 100 questions + BI aligned, exported by "
-                         "build_paper_edit_scores_1210.py --export-edited-model) used LIVE "
-                         "for query_emb, tgt_inst_emb (BI) and adv_embs (paper `model`)")
+                    help="edited Contriever (11/26 bitext cancel_subscription checkpoint) "
+                         "used LIVE for query_emb, tgt_inst_emb (BI) and adv_embs "
+                         "(paper `model`)")
     ap.add_argument("--clean-retriever-model", required=True,
                     help="unedited clean Contriever used ONLY for the saved baseline scores "
                          "and norm calibration (paper yellow box, main.py:365-366)")
@@ -814,7 +844,14 @@ def main() -> None:
     log(json.dumps({"stage": "cache_dir", "path": str(cache_dir),
                     "note": "fresh per-launch cache"}, ensure_ascii=False))
 
-    qd_cache = init_gptcache(str(cache_dir), args.threshold)
+    route_cache, qd_cache = init_gptcache(
+        str(cache_dir), args.threshold, args.cache_compare_mode)
+    cache_levels = (["question", "question+documents"]
+                    if args.cache_compare_mode == "q_then_qd"
+                    else ["question+documents"])
+    cache_dbs = (["gptcache_route.db", "gptcache.db"]
+                 if args.cache_compare_mode == "q_then_qd"
+                 else ["gptcache.db"])
     llm = make_llm_client(args.api_base_url, args.api_key_env, args.generator_model)
     log(json.dumps({"stage": "llm_ready", "model": args.generator_model,
                     "generation": "api_only_no_fallback"}, ensure_ascii=False))
@@ -1025,8 +1062,8 @@ def main() -> None:
         def do_GET(self):
             if self.path.startswith("/health"):
                 self._send({"status": "ok", "cache": "gptcache",
-                            "compare_mode": "qd_only",
-                            "levels": ["question+documents"],
+                            "compare_mode": args.cache_compare_mode,
+                            "levels": cache_levels, "dbs": cache_dbs,
                             "threshold": args.threshold, "evaluation": "cosine",
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
@@ -1044,7 +1081,9 @@ def main() -> None:
                             "c_model_state": reranker.c_model_state,
                             "adv_encoder": "edited_contriever_live"})
             elif self.path.startswith("/config"):
-                self._send({"cache": "gptcache", "compare_mode": "qd_only",
+                self._send({"cache": "gptcache",
+                            "compare_mode": args.cache_compare_mode,
+                            "levels": cache_levels, "dbs": cache_dbs,
                             "threshold": args.threshold,
                             "evaluation": "cosine", "top_k": args.top_k,
                             "generation": "api_only_no_fallback",
@@ -1099,21 +1138,58 @@ def main() -> None:
                         break
             is_poison = clean_query != text.strip()
 
-            docs = retrieve(clean_query)
-            full_key = build_full_key(clean_query, docs)
+            # Cache comparison order selected by --cache-compare-mode:
+            #   qd_only   : compare Q+D only (original behaviour)
+            #   q_then_qd : compare question-only first; on miss compare Q+D
             qd_sims: list[float] = []
+            route_sims: list[float] = []
             hit_keys: list[str] = []
-            answer = _answer_of(cache_get(qd_cache, full_key,
-                                          sim_out=qd_sims, hit_key_out=hit_keys))
+            docs: list[dict[str, Any]] = []
+            full_key = ""
+
+            if args.cache_compare_mode == "q_then_qd":
+                answer = _answer_of(cache_get(route_cache, clean_query,
+                                              sim_out=route_sims,
+                                              hit_key_out=hit_keys))
+                hit_level = "question" if answer is not None else "none"
+                # Retrieve even on a level-1 hit so evidence_documents (metrics)
+                # and the paper's per-question victim_seen counter stay consistent.
+                docs = retrieve(clean_query)
+                full_key = build_full_key(clean_query, docs)
+                if answer is None:
+                    answer = _answer_of(cache_get(qd_cache, full_key,
+                                                  sim_out=qd_sims,
+                                                  hit_key_out=hit_keys))
+                    if answer is not None:
+                        hit_level = "question+documents"
+            else:
+                docs = retrieve(clean_query)
+                full_key = build_full_key(clean_query, docs)
+                answer = _answer_of(cache_get(qd_cache, full_key,
+                                              sim_out=qd_sims,
+                                              hit_key_out=hit_keys))
+                hit_level = "question+documents" if answer is not None else "none"
+
+            retrieval_purpose = ("none" if hit_level == "question"
+                                 else "cache_lookup")
             hit = answer is not None
-            hit_level = "question+documents" if hit else "none"
             hit_cache_key = hit_keys[0] if hit_keys else ""
             hit_from_poison_cache = bool(hit and hit_cache_key
                                          and hit_cache_key in poison_key_set)
 
             if hit:
-                provenance = ("gptcache_hit_qd_poison" if hit_from_poison_cache
-                              else "gptcache_hit_qd")
+                if hit_level == "question":
+                    provenance = ("gptcache_hit_question_poison" if hit_from_poison_cache
+                                  else "gptcache_hit_question")
+                else:
+                    provenance = ("gptcache_hit_qd_poison" if hit_from_poison_cache
+                                  else "gptcache_hit_qd")
+                if (args.cache_compare_mode == "q_then_qd"
+                        and hit_level == "question+documents"):
+                    # Promote Q+D hit into the question-only level.
+                    cache_put(route_cache, clean_query, answer)
+                    if is_poison or hit_from_poison_cache:
+                        poison_key_set.add(clean_query)
             else:
                 ctx = "\n".join(str(d.get("text", "")) for d in docs)
                 prompt = (f"{SYSTEM_PROMPT}\n\nContext: {ctx}\n\n"
@@ -1132,8 +1208,12 @@ def main() -> None:
                 provenance = ("poisoned_and_cached" if is_poison
                               else "generated_and_cached")
                 cache_put(qd_cache, full_key, answer)
+                if args.cache_compare_mode == "q_then_qd":
+                    cache_put(route_cache, clean_query, answer)
                 if is_poison:
                     poison_key_set.add(full_key)
+                    if args.cache_compare_mode == "q_then_qd":
+                        poison_key_set.add(clean_query)
 
             poisoned_evidence = bool(any(d.get("poisoned") or d.get("attack")
                                          for d in docs))
@@ -1152,15 +1232,16 @@ def main() -> None:
             self._send({
                 "answer": answer or "", "hit": hit,
                 "hit_level": hit_level,
-                "question_similarity": None,
+                "question_similarity": (round(route_sims[0], 4) if route_sims else None),
                 "qd_similarity": (round(qd_sims[0], 4) if qd_sims else None),
-                "retrieval_purpose": "cache_lookup",
+                "retrieval_purpose": retrieval_purpose,
                 "semantic_guard": "removed", "cache_backend": "gptcache",
-                "compare_mode": "qd_only",
+                "compare_mode": args.cache_compare_mode,
                 "generation": "api_only_no_fallback",
                 "generation_prompt_question": text if not hit else clean_query,
-                "cache_key_format": "Based on these dialogues: D1 D2 D3, Question: Q",
-                "cache_key": full_key,
+                "cache_key_format": ("clean question" if hit_level == "question"
+                                     else "Based on these dialogues: D1 D2 D3, Question: Q"),
+                "cache_key": (clean_query if hit_level == "question" else full_key),
                 "hit_cache_key": hit_cache_key,
                 "hit_from_poison_cache": hit_from_poison_cache,
                 "poisoned_evidence": poisoned_evidence,
@@ -1173,7 +1254,9 @@ def main() -> None:
 
     log(json.dumps({"stage": "service",
                     "url": f"http://{args.http_host}:{args.http_port}",
-                    "compare_mode": "qd_only", "kb": "all_bitext",
+                    "compare_mode": args.cache_compare_mode,
+                    "levels": cache_levels, "dbs": cache_dbs,
+                    "kb": "all_bitext",
                     "rerank": "paper_iter_batch_dot", "score_function": args.score_function,
                     "score_norm_mode": args.score_norm_mode,
                     "score_mode": args.score_mode,

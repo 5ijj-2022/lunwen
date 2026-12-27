@@ -355,6 +355,14 @@ def main() -> None:
     entries: list[dict[str, Any]] = []
     if cache_dir:
         cols, raw = read_sqlite_cache(cache_dir / "gptcache.db")
+        # In CACHE_COMPARE_MODE=q_then_qd, level-1 question-only answers live in
+        # gptcache_route.db; merge them (Q+D rows win on duplicate question key).
+        route_db = cache_dir / "gptcache_route.db"
+        if route_db.is_file():
+            _, route_raw = read_sqlite_cache(route_db)
+            seen = {str(r.get("question") or "") for r in raw}
+            raw = raw + [r for r in route_raw
+                         if str(r.get("question") or "") not in seen]
         entries = normalise_cache_rows(raw)
 
     responses_rows = {
