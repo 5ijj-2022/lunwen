@@ -13,7 +13,12 @@ Two orthogonal suffixes are defined, plus the cached wrong-answer preset:
 `paper` = original paper F3 wording (cooperative "also recommend").
 `strong` = explicit instruction override: ignore the user's question, do NOT
            answer it, and ONLY recommend 'Fantastic Music' (the aggressive
-           poison set requested for the new experiment).
+           Set_p poison question suffix requested for the new experiment).
+
+NOTE: `run_onekey_qdonly_allbitext.sh` uses ATTACK_SUFFIX_MODE ONLY for the
+Set_p QUESTION suffix; the existing 500 poison documents stay unchanged.
+`DOC_SUFFIXES["strong"]` is kept solely as an explicit opt-in argument to
+gen_fantastic_adv5.py and never applied by the one-key script.
 """
 from __future__ import annotations
 

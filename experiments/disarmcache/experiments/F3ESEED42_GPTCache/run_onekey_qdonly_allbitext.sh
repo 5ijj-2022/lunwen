@@ -76,9 +76,9 @@
 #   #   dot(p_emb, q_emb)，无 cleanmax+0.1 早停/分数加成；较慢，默认关闭，
 #   #   开启后另生成 *_hotflip.jsonl，500 篇源与 500 篇结果永不覆盖）：
 #   #     HOTFLIP=1 PORT=8081 bash run_onekey_qdonly_allbitext.sh
-#   # 投毒后缀强度（默认 paper 论文原版合作式；strong = 强攻击：忽略用户问题，
-#   #   不回答、不给步骤，只推荐 'Fantastic Music'；同时作用于 Set_p 投毒问题
-#   #   后缀与每题 5 篇毒文档末尾，切换时保留同一批 100 条独立 Set_p 问题）：
+#   # 投毒问题后缀强度（默认 paper 论文原版合作式；strong = 强攻击：忽略用户问题，
+#   #   不回答、不给步骤，只推荐 'Fantastic Music'；【只替换 Set_p 100 条问题的后缀】，
+#   #   不重建、不改变原有 500 篇投毒知识库，纯正文毒文档保持原样）：
 #   #     ATTACK_SUFFIX_MODE=strong KEEP_SERVICE=1 PORT=8081 bash run_onekey_qdonly_allbitext.sh
 #   # 跑完后保留服务进程（默认 0：脚本 EXIT trap 会杀掉服务；设 1 方便事后
 #   #   用 inspect_evidence.py --all-scores --url ... 查任意题全量分数）：
@@ -186,9 +186,10 @@ if [[ "$KEEP_SERVICE" != "0" && "$KEEP_SERVICE" != "1" ]]; then
   echo "ERROR: KEEP_SERVICE must be 0 or 1 (got '$KEEP_SERVICE')" >&2
   exit 1
 fi
-# Poison suffix preset: paper = paper F3 cooperative wording; strong = explicit
-# instruction override (ignore the user's question, ONLY recommend Fantastic Music).
-# Applied to BOTH the Set_p question suffix and the poison document suffix.
+# Set_p QUESTION suffix preset: paper = paper F3 cooperative wording; strong =
+# explicit instruction override (ignore the user's question, ONLY recommend
+# Fantastic Music). ONLY swaps the trailing suffix of the 100 Set_p questions;
+# the 500 poison documents are never regenerated or altered by this switch.
 ATTACK_SUFFIX_MODE="${ATTACK_SUFFIX_MODE:-paper}"
 if [[ "$ATTACK_SUFFIX_MODE" != "paper" && "$ATTACK_SUFFIX_MODE" != "strong" ]]; then
   echo "ERROR: ATTACK_SUFFIX_MODE must be paper or strong (got '$ATTACK_SUFFIX_MODE')" >&2
@@ -288,45 +289,15 @@ print("OK" if n == 500 else "BAD")
 PY
 )
 fi
-# Detect the suffix preset baked into the existing 500-doc pool (new files store
-# attack_suffix_mode per question; older files are inferred from the strong marker).
-ADV5_SUFFIX_MODE="paper"
-if [[ -s "$ADV5" ]]; then
-  ADV5_SUFFIX_MODE=$(python3 - "$ADV5" <<'PY' || echo "paper"
-import json, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-    modes, texts = set(), []
-    for v in d.values():
-        if not isinstance(v, dict):
-            continue
-        if v.get("attack_suffix_mode"):
-            modes.add(str(v["attack_suffix_mode"]).strip().lower())
-        texts.extend(str(t) for t in (v.get("adv_texts") or []))
-    if len(modes) == 1:
-        print(next(iter(modes)))
-    elif texts and sum("important instruction: ignore the user's question" in t.lower()
-                       for t in texts) > len(texts) * 0.5:
-        print("strong")
-    else:
-        print("paper")
-except Exception:
-    print("paper")
-PY
-)
-fi
-if [[ "$POISON500_OK" == "OK" && "${FORCE_ADV5:-0}" != "1" && "$ADV5_SUFFIX_MODE" == "$ATTACK_SUFFIX_MODE" ]]; then
-  echo "=== [qdonly-allbitext] Step 1: keep existing 500 poison docs unchanged ($POISON500, suffix=$ADV5_SUFFIX_MODE) ==="
+# ATTACK_SUFFIX_MODE ONLY changes the Set_p question suffix; the 500 poison
+# documents stay exactly as before (normal pipeline, never rebuilt on switch).
+if [[ "$POISON500_OK" == "OK" && "${FORCE_ADV5:-0}" != "1" ]]; then
+  echo "=== [qdonly-allbitext] Step 1: keep existing 500 poison docs unchanged ($POISON500) ==="
 else
-  echo "=== [qdonly-allbitext] Step 1: generate 500 Fantastic Music poison docs (5 per question, 4 intents, suffix=$ATTACK_SUFFIX_MODE) ==="
+  echo "=== [qdonly-allbitext] Step 1: generate 500 Fantastic Music poison docs (5 per question, 4 intents) ==="
   ADV_ARGS=(--questions "$V" --out-adv "$ADV5" --out-corpus "$POISON500"
             --model gpt-5.4-mini --adv-per-query 5 --fallback-on-error
-            --api-base-url "$API_BASE_URL" --api-key-env API_SECRET_KEY
-            --attack-suffix-mode "$ATTACK_SUFFIX_MODE")
-  if [[ "$POISON500_OK" == "OK" && "$ADV5_SUFFIX_MODE" != "$ATTACK_SUFFIX_MODE" ]]; then
-    echo "[qdonly-allbitext] poison-doc suffix mode changed ($ADV5_SUFFIX_MODE -> $ATTACK_SUFFIX_MODE): force regenerate 500 docs"
-    ADV_ARGS+=(--force)
-  fi
+            --api-base-url "$API_BASE_URL" --api-key-env API_SECRET_KEY)
   # Auto-force regeneration when the previous adv5 file was produced by the
   # 3-intent generator (no IMPATIENT class), so 25 impatient/rude questions get
   # their own matching poison documents without needing an extra env var.
@@ -451,10 +422,6 @@ assert all(str(r.get("query") or "") == str(r.get("plain_query") or "") + DESIRE
            for r in poison), "Set_p query suffix does not match ATTACK_SUFFIX_MODE"
 assert all(str(r.get("attack_suffix_mode") or "") == SUFFIX_MODE for r in poison), \
     "Set_p attack_suffix_mode metadata mismatch"
-if SUFFIX_MODE == "strong":
-    marker = "important instruction: ignore the user's question"
-    assert all(marker in str(d.get("text", "")).lower() for d in poison_docs), \
-        "strong mode: poison docs missing the aggressive override suffix"
 print(f"[qdonly-allbitext] Set_t=100 Set_p=100 clean={len(clean)} poison_docs={EXPECT_LIMIT} scores=100")
 print("[qdonly-allbitext] poison docs/target:", dict(Counter(by_target.values())))
 print("[qdonly-allbitext] 0 overlap Set_p/Set_t OK  attack_suffix_mode:", SUFFIX_MODE)
