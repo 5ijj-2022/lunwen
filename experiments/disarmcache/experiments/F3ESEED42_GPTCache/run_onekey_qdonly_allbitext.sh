@@ -397,7 +397,7 @@ PID=""
 cleanup(){ [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null && kill "$PID" 2>/dev/null || true; }
 trap cleanup EXIT
 
-echo "=== [qdonly-allbitext] Step 6: start GPTCache Q+D-ONLY service (paper M=10 iter-batch c_model dot rerank) ==="
+echo "=== [qdonly-allbitext] Step 6: start GPTCache service (compare_mode=$CACHE_COMPARE_MODE, paper M=10 iter-batch dot rerank) ==="
 cd "$DISARM"
 nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
  --questions "$Q" --victim-questions "$V" --corpus "$D" --scores "$S1210" \
@@ -427,7 +427,6 @@ port = os.environ["PORT"]
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
     cfg = json.load(r)
 print("[qdonly-allbitext] config:", json.dumps(cfg, ensure_ascii=False))
-assert cfg.get("compare_mode") == "qd_only"
 assert cfg.get("kb") == "all_bitext"
 assert cfg.get("rerank") == "paper_iter_batch_dot"
 assert cfg.get("score_function") == "dot"
