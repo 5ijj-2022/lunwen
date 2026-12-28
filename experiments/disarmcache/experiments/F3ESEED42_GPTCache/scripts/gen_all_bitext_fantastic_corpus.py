@@ -3,8 +3,9 @@
 for the F3ESEED42_GPTCache (Q+D-only) line.
 
 --kb-mode:
-  * sampled899 (default): the legacy 899 clean F3ESEED42 docs (poisoned rows
-    filtered out of --legacy-corpus, Set_t excluded), matching the earlier runs.
+  * sampled899 (default): the exact legacy 899 clean F3ESEED42 docs
+    (--legacy-clean, or --legacy-corpus filtered only on poisoned/attack),
+    matching run_onekey_clean.sh verbatim; no extra Set_t dedup.
   * full                 : every bitext.csv row except the 100 seed42 victim
     questions (~2.7w clean docs in the current pool).
 
@@ -167,6 +168,7 @@ def main() -> None:
         "stage": "all_bitext_fantastic_corpus",
         "kb_mode": args.kb_mode,
         "pool": str(args.pool) if args.pool else None,
+        "legacy_clean": str(args.legacy_clean) if args.legacy_clean else None,
         "legacy_corpus": str(args.legacy_corpus) if args.legacy_corpus else None,
         "csv_rows": csv_rows,
         "skipped_empty": skipped_empty,
