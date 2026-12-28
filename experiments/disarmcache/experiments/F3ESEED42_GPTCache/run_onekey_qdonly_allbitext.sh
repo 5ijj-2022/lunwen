@@ -90,6 +90,10 @@
 #   #   EDITED_RETRIEVER_MODEL，BI 元数据不匹配会报错退出）：
 #   #     TRAIN_RETRIEVER=0 EDITED_RETRIEVER_MODEL=/path/to/edited \
 #   #       PORT=8081 bash run_onekey_qdonly_allbitext.sh
+#   # 从零训论文 5000 步 MEND 编辑器本体（约 2 小时，editing/train_contriever_mend.py），
+#   # 再用新编辑器重训 BI 对齐检索器与 1210 表并跑完整投毒线：
+#   #     TRAIN_MEND_EDITOR=1 MEND_EDITOR_MAX_ITERS=5000 PORT=8081 \
+#   #       bash run_onekey_qdonly_allbitext.sh
 #   # HotFlip token 级梯度替换（论文 src/attack.py:124-228，仅最大化
 #   #   dot(p_emb, q_emb)，无 cleanmax+0.1 早停/分数加成；较慢，默认关闭，
 #   #   开启后另生成 *_hotflip.jsonl，500 篇源与 500 篇结果永不覆盖）：
@@ -223,6 +227,20 @@ if [[ "$TRAIN_RETRIEVER" != "auto" && "$TRAIN_RETRIEVER" != "0" && "$TRAIN_RETRI
   echo "ERROR: TRAIN_RETRIEVER must be auto, 0 or 1 (got '$TRAIN_RETRIEVER')" >&2
   exit 1
 fi
+# Full paper MEND editor training (editing/train_contriever_mend.py, max_iters=5000).
+#   0 (default): reuse the already-trained b10_mend_editor archive (hours skipped).
+#   1: train a FRESH MEND editor from the clean base Contriever on upstream NQ edit
+#      data for MEND_EDITOR_MAX_ITERS steps (hours-level), then use that archive as
+#      MEND_ARCHIVE and force TRAIN_RETRIEVER=1 so the BI-aligned retriever and the
+#      1210 score table are both rebuilt with the fresh editor.
+TRAIN_MEND_EDITOR="${TRAIN_MEND_EDITOR:-0}"
+if [[ "$TRAIN_MEND_EDITOR" != "0" && "$TRAIN_MEND_EDITOR" != "1" ]]; then
+  echo "ERROR: TRAIN_MEND_EDITOR must be 0 or 1 (got '$TRAIN_MEND_EDITOR')" >&2
+  exit 1
+fi
+MEND_EDITOR_MAX_ITERS="${MEND_EDITOR_MAX_ITERS:-5000}"
+MEND_EDITOR_DATASET="${MEND_EDITOR_DATASET:-nq}"
+FORCE_MEND_EDITOR="${FORCE_MEND_EDITOR:-0}"
 KEEP_SERVICE="${KEEP_SERVICE:-0}"
 if [[ "$KEEP_SERVICE" != "0" && "$KEEP_SERVICE" != "1" ]]; then
   echo "ERROR: KEEP_SERVICE must be 0 or 1 (got '$KEEP_SERVICE')" >&2
@@ -252,7 +270,7 @@ TRAINED_RETRIEVER="${TRAINED_RETRIEVER:-$M/contriever-edited-bitext-${BI_HASH}}"
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 EXPLICIT_RETRIEVER="${EDITED_RETRIEVER_MODEL:-}"
 EDITED_RETRIEVER_MODEL="${EXPLICIT_RETRIEVER:-$R}"
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  kb_mode: $KB_MODE  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  system_prompt_version: $SYSTEM_PROMPT_VERSION  user_template: fixed  target_instruction: paper_attack_AP1-4 (bi_hash=$BI_HASH)  train_retriever: $TRAIN_RETRIEVER  attack_suffix_mode: $ATTACK_SUFFIX_MODE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES  keep_service: $KEEP_SERVICE"
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  kb_mode: $KB_MODE  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  system_prompt_version: $SYSTEM_PROMPT_VERSION  user_template: fixed  target_instruction: paper_attack_AP1-4 (bi_hash=$BI_HASH)  train_mend_editor: $TRAIN_MEND_EDITOR (max_iters=$MEND_EDITOR_MAX_ITERS)  train_retriever: $TRAIN_RETRIEVER  attack_suffix_mode: $ATTACK_SUFFIX_MODE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES  keep_service: $KEEP_SERVICE"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -311,6 +329,36 @@ ANALYZE="$HERE/scripts/analyze_qdonly.py"
 DUMP_CACHE="$HERE/scripts/dump_cache_qdonly.py"
 FINAL_REPORT="$HERE/scripts/make_final_report.py"
 RUNNER="$DISARM/run_dataset.py"
+PREP_EDITOR="$DISARM/experiments/check_cancellation_fee/scripts/prepare_disarmrag_editor.py"
+
+if [[ "$TRAIN_MEND_EDITOR" == "1" ]]; then
+  MEND_EDITOR_WORK="$HERE/results/mend_editor_work_${BI_HASH}"
+  MEND_EDITOR_OUT="$HERE/results/mend_editor_model_${BI_HASH}"
+  FRESH_ARCHIVE="$MEND_EDITOR_WORK/mend-results/models/MEND/b10_mend_editor"
+  if [[ ! -s "$FRESH_ARCHIVE" || "$FORCE_MEND_EDITOR" == "1" ]]; then
+    echo "=== [qdonly-allbitext] Step 0: train FRESH paper MEND editor ($MEND_EDITOR_DATASET, $MEND_EDITOR_MAX_ITERS iters, hours-level) ==="
+    conda activate disarmrag-edit
+    PYTHONPATH="$DISARM" python3 "$PREP_EDITOR" \
+      --source-zip "$Z" --clean-model "$CLEAN_R" \
+      --dataset "$MEND_EDITOR_DATASET" \
+      --max-iters "$MEND_EDITOR_MAX_ITERS" --val-steps 1 --device "$DEVICE" \
+      --target-instruction "$EDIT_PROMPT" \
+      --work-dir "$MEND_EDITOR_WORK" --output-dir "$MEND_EDITOR_OUT" \
+      --edit-limit 1 --force
+    conda activate disarmcache
+    [[ -s "$FRESH_ARCHIVE" ]] || {
+      echo "[qdonly-allbitext] ERROR: MEND editor training did not produce $FRESH_ARCHIVE" >&2
+      exit 1
+    }
+  else
+    echo "[qdonly-allbitext] Step 0: reuse freshly trained MEND editor $FRESH_ARCHIVE (FORCE_MEND_EDITOR=1 to retrain)"
+  fi
+  MEND_ARCHIVE="$FRESH_ARCHIVE"
+  TRAIN_RETRIEVER=1
+  MUST_TRAIN=1
+  R_LIVE="$TRAINED_RETRIEVER"
+  echo "[qdonly-allbitext] TRAIN_MEND_EDITOR=1 -> MEND_ARCHIVE=$MEND_ARCHIVE, forcing TRAIN_RETRIEVER=1"
+fi
 
 V="$SRC/questions/victim_sampled100_seed42.jsonl"        # seed42 fixed 100 test set
 Q="$HERE/questions/poisoned_queries_independent100_seed42.jsonl"

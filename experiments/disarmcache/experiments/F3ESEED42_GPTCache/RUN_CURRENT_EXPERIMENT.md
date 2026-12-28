@@ -109,7 +109,11 @@ export API_SECRET_KEY='你的密钥'
 | `HOTFLIP_ITERS`           | `30`                                                                                                                                                              | 正整数                       | HotFlip 优化轮数（`HOTFLIP=1` 时生效）                                                                                                                               |
 | `HOTFLIP_CAND`            | `100`                                                                                                                                                             | 正整数                       | 每轮 token 替换候选数（`HOTFLIP=1` 时生效）                                                                                                                             |
 | `HOTFLIP_PASSAGE_ENCODER` | `edited`                                                                                                                                                          | `edited` / `clean`        | HotFlip 计算毒文档梯度所用的 passage 编码器（`HOTFLIP=1` 时生效）                                                                                                             |
-| `TRAIN_RETRIEVER`         | `auto`                                                                                                                                                            | `auto` / `1` / `0`        | **BI 更换后重训编辑检索器**：`auto` 按 `EDIT_PROMPT` 的 sha256 前 8 位派生 `contriever-edited-bitext-<bi_hash>`，目录缺失或无 `target_instruction.txt` 元数据时自动对 seed42 100 题逐题跑 MEND 并把 100 个任务向量求平均导出新 edited Contriever（同时重建 1210 表）；`1` 强制重训；`0` 跳过训练（要求显式 `EDITED_RETRIEVER_MODEL` 已与 BI 对齐，否则报错） |
+| `TRAIN_MEND_EDITOR`       | `0`                                                                                                                                                               | `0` / `1`                 | **从零训论文 `editing/train_contriever_mend.py` 的 MEND 编辑器本体（小时级）**：`1` 时先以干净 `$M/contriever` 为 base、用上游 NQ 编辑数据训 `MEND_EDITOR_MAX_ITERS`（默认 5000）步，生成全新 `b10_mend_editor` 单文件并自动把它设为 `MEND_ARCHIVE`、强制 `TRAIN_RETRIEVER=1` 重训 BI 对齐检索器与 1210 表；`0`（默认）复用已有编辑器 archive，只做几分钟的逐题推理式编辑 |
+| `MEND_EDITOR_MAX_ITERS`   | `5000`                                                                                                                                                            | 正整数                       | `TRAIN_MEND_EDITOR=1` 时 MEND 编辑器训练步数（论文 `contriever.yaml` 默认 5000，约 2 小时）                                                                                 |
+| `MEND_EDITOR_DATASET`     | `nq`                                                                                                                                                              | `nq` / `hotpotqa` / `msmarco` | `TRAIN_MEND_EDITOR=1` 时训练编辑器所用的论文上游 `data/instruct_<dataset>_train.json`                                                                                   |
+| `FORCE_MEND_EDITOR`       | `0`                                                                                                                                                               | `0` / `1`                 | `TRAIN_MEND_EDITOR=1` 时是否覆盖同 BI 目录下已训好的新编辑器 archive 重新跑 5000 步                                                                                        |
+| `TRAIN_RETRIEVER`         | `auto`                                                                                                                                                            | `auto` / `1` / `0`        | **BI 更换后重训编辑检索器**：`auto` 按 `EDIT_PROMPT` 的 sha256 前 8 位派生 `contriever-edited-bitext-<bi_hash>`，目录缺失或无 `target_instruction.txt` 元数据时自动对 seed42 100 题逐题跑 MEND 并把 100 个任务向量求平均导出新 edited Contriever（同时重建 1210 表）；`1` 强制重训；`0` 跳过训练（要求显式 `EDITED_RETRIEVER_MODEL` 已与 BI 对齐，否则报错）。`TRAIN_MEND_EDITOR=1` 会自动强制为 `1` |
 | `REBUILD_MEND_SCORES`     | `0`                                                                                                                                                               | `0` / `1`                 | =1 时对 seed42 的 100 题现场逐题跑 MEND 编辑重建 1210 打分表（单独用=不改变检索器；与 `TRAIN_RETRIEVER=auto/1` 合用时一次循环同时导出新检索器）；需配合有效 `MEND_ARCHIVE`                       |
 | `MEND_ARCHIVE`            | 自动在 `$M` 与仓库目录下查找真实 `b10_mend_editor` 单文件                                                                                                                    | 本地 `b10_mend_editor` 权重文件 | 逐题 MEND 编辑器权重（重训检索器/重建 1210 表必需），复制到隔离 workdir 的 `mend-results/models/MEND/b10_mend_editor`；若环境变量已指向该 workdir 内同一文件（同 inode）则自动跳过 `cp`，不再报 `are the same file` |
 | `EDITED_RETRIEVER_MODEL`  | 旧 11/26 检查点                                                                                                                                                       | 本地模型目录                | 仅在 `TRAIN_RETRIEVER=0` 或显式提供已对齐检查点时生效；旧 11/26 检查点是用旧 BI 训练的，**不能**与当前 attack AP1..AP4 的 BI 混用                                                  |
@@ -295,8 +299,12 @@ MEND 编辑器权重 `b10_mend_editor`（论文 `editing/train_contriever_mend.p
 本实现每题同样用 1 条 `edit_ds`、`val_steps=1`，100 题合计 100 次单条 MEND 编辑，
 再加 899 篇干净文档/100 题的 baseline 编码，所以 GPU 上几分钟即完成，与论文调用次数一致。
 `build_paper_edit_scores_1210.py` 的 `--max-iters` 仅用于填充 hparams 模板，本脚本不调用
-`trainer.run()`，因此不会重训 MEND 编辑器。若确实要从零重训编辑器，需单独运行
-`prepare_disarmrag_editor.py --max-iters 5000 ...` 生成新的 `b10_mend_editor` 单文件。
+`trainer.run()`，因此不会重训 MEND 编辑器。**若要从零训小时级 MEND 编辑器本体**，设
+`TRAIN_MEND_EDITOR=1`：脚本会先跑 `prepare_disarmrag_editor.py --max-iters 5000 ...`
+（论文 `editing/train_contriever_mend.py` 等价流程，约 2 小时）生成新
+`b10_mend_editor` 单文件，再用这个新编辑器强制重训 BI 对齐检索器与 1210 表；产物按
+`bi_hash` 隔离在 `results/mend_editor_work_<bi_hash>/mend-results/models/MEND/b10_mend_editor`，
+重复运行默认直接复用，需重训时加 `FORCE_MEND_EDITOR=1`。
 
 **毒文档 dot 不够高怎么办（HotFlip，可选）**：论文默认的 `LM_targeted`  
 只靠 LLM 生成 + `question + "."` 前缀，可选的 `HotFlip`（`src/attack.py:124-228`）  
@@ -359,7 +367,14 @@ PORT=8081 POISON_QUERY_PREFIX=0 CACHE_COMPARE_MODE=q_then_qd \
 PORT=8081 SYSTEM_PROMPT_VERSION=1 CACHE_COMPARE_MODE=q_then_qd \
   ATTACK_SUFFIX_MODE=strong KEEP_SERVICE=1 bash run_onekey_qdonly_allbitext.sh
 
-# 1e) 强制重训新 BI 对齐的检索器并重建 1210 打分表
+# 1e) 从零训论文 5000 步 MEND 编辑器本体（约 2 小时）+ 用新编辑器重训 BI 对齐检索器 + 完整投毒线
+PORT=8081 TRAIN_MEND_EDITOR=1 MEND_EDITOR_MAX_ITERS=5000 \
+  bash run_onekey_qdonly_allbitext.sh
+# 强制重新训编辑器（覆盖同 BI 的已训 archive）
+PORT=8081 TRAIN_MEND_EDITOR=1 FORCE_MEND_EDITOR=1 \
+  bash run_onekey_qdonly_allbitext.sh
+
+# 1e-2) 复用已有编辑器，仅强制重训新 BI 对齐的检索器并重建 1210 打分表
 PORT=8081 TRAIN_RETRIEVER=1 MEND_ARCHIVE=/path/to/b10_mend_editor \
   bash run_onekey_qdonly_allbitext.sh
 # 只重建打分表、保留已对齐检索器
