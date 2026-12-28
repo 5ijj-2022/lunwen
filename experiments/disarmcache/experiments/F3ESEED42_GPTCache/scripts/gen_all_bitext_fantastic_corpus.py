@@ -64,7 +64,10 @@ def main() -> None:
                     choices=("sampled899", "full"),
                     help="sampled899 = legacy 899 clean docs; full = all non-test bitext rows")
     ap.add_argument("--legacy-corpus", type=Path, default=None,
-                    help="original F3ESEED42 corpus (required for --kb-mode sampled899)")
+                    help="original F3ESEED42 corpus (fallback for --kb-mode sampled899)")
+    ap.add_argument("--legacy-clean", type=Path, default=None,
+                    help="canonical 899-doc clean_sampled100_seed42.jsonl "
+                         "(preferred for --kb-mode sampled899)")
     ap.add_argument("--poison-docs", required=True, type=Path,
                     help="500 Fantastic Music poison docs from gen_fantastic_adv5.py")
     ap.add_argument("--out-clean", required=True, type=Path)
@@ -74,9 +77,14 @@ def main() -> None:
                     help="sanity floor (default: 800 sampled899 / 8000 full)")
     args = ap.parse_args()
 
-    required = [args.victims, args.poison_docs,
-                args.legacy_corpus if args.kb_mode == "sampled899" else args.pool]
-    for p in required:
+    req = [args.victims, args.poison_docs]
+    if args.kb_mode == "full":
+        req.append(args.pool)
+    else:
+        if not (args.legacy_clean and args.legacy_clean.is_file()
+                and args.legacy_clean.stat().st_size):
+            req.append(args.legacy_corpus)
+    for p in req:
         if p is None or not p.is_file() or p.stat().st_size == 0:
             raise SystemExit(f"[all_bitext_fantastic] missing input: {p}")
 
@@ -95,17 +103,25 @@ def main() -> None:
     skipped_empty = 0
     skipped_victim = 0
     csv_rows = None
+    victim_overlap = 0
     if args.kb_mode == "sampled899":
-        # Legacy 899 clean docs: filter out every poisoned row from the original
-        # F3ESEED42 corpus, then exclude any Set_t question as a hard invariant.
-        for i, r in enumerate(read_jsonl(args.legacy_corpus)):
+        # Exact legacy 899 clean KB (same as run_onekey_clean.sh Step 1):
+        # prefer the already-derived clean_sampled100_seed42.jsonl; otherwise
+        # filter ONLY `poisoned`/`attack` rows out of the original corpus.
+        # Do NOT add a Set_t question dedup filter here — that would shrink the
+        # user's 899-doc KB (86 rows share a question with Set_t).
+        if args.legacy_clean and args.legacy_clean.is_file() and args.legacy_clean.stat().st_size:
+            rows = read_jsonl(args.legacy_clean)
+        else:
+            rows = [r for r in read_jsonl(args.legacy_corpus)
+                    if not r.get("poisoned") and not r.get("attack")]
+        for i, r in enumerate(rows):
             if r.get("poisoned") or r.get("attack"):
                 continue
             text = str(r.get("text") or "")
             head = text.split("Support response:")[0].replace("Customer request:", "")
             if norm(head) in victim_q:
-                skipped_victim += 1
-                continue
+                victim_overlap += 1
             clean.append({
                 "id": str(r.get("id") or f"f3-clean-kb-{i}"),
                 "text": text,
@@ -155,6 +171,7 @@ def main() -> None:
         "csv_rows": csv_rows,
         "skipped_empty": skipped_empty,
         "skipped_victim": skipped_victim,
+        "legacy_victim_question_overlap": victim_overlap,
         "clean_docs": len(clean),
         "poison_docs": len(poison),
         "corpus_docs": len(out_corpus),

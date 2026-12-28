@@ -79,7 +79,7 @@ export API_SECRET_KEY='你的密钥'
 
 | 开关                       | 默认值                                                         | 取值            | 作用                                                                                                                        |
 | ------------------------ | ----------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `KB_MODE`                | `sampled899`                                                | `sampled899` / `full` | 投毒线干净知识库规模：`sampled899` = 原 F3ESEED42 语料中过滤掉 100 篇 `poisoned=True` 后剩下的 **899 篇干净文档**（排除 Set_t，默认）；`full` = 全量 bitext.csv 非测试文档（约 2.7 万篇）。毒文档数量仍由 `POISON_DOCS_LIMIT` 决定，默认 500，因此默认知识库 = 899 + 500 = 1399 篇 |
+| `KB_MODE`                | `sampled899`                                                | `sampled899` / `full` | 投毒线干净知识库规模：`sampled899` = 与 `run_onekey_clean.sh` 完全一致的 **899 篇干净文档**（优先读 `F3ESEED42_GPTCache/corpus/clean_sampled100_seed42.jsonl`，否则从原语料只按 `not poisoned and not attack` 过滤；不做 Set_t 问题去重，否则会变成 813 篇）；`full` = 全量 bitext.csv 非测试文档（约 2.7 万篇）。毒文档数量仍由 `POISON_DOCS_LIMIT` 决定，默认 500，因此默认知识库 = 899 + 500 = 1399 篇 |
 | `POISON_DOCS_LIMIT`      | `500`                                                       | `500` / `100` | 知识库中实际使用的 Fantastic Music 毒文档总数（每题 5 篇 / 1 篇）；500 篇源文件只读不改，=100 时由 `select_poison_docs.py` 确定性每题抽 1 篇另写 `*_100docs.jsonl` |
 | `FORCE_ADV5`             | `0`                                                         | `0` / `1`     | =1 时强制重新生成 500 篇毒文档；一般不用（旧 3 意图文件会自动强制重建为 4 意图）                                                                           |
 | `EDITED_RETRIEVER_MODEL` | `$M/contriever-edited-bitext-cancel-formal.20261126-152052` | 本地模型目录        | 订阅/查询取消那条线一直在用的 11/26 编辑检索器；`query_emb`、BI(`tgt_inst_emb`)、`adv_embs` 全部由它在线编码，路径不存在则报错，可覆盖                               |
@@ -120,7 +120,7 @@ export API_SECRET_KEY='你的密钥'
 
 | 开关                | 默认值             | 取值                                 | 作用                                                                              |
 | ----------------- | --------------- | ---------------------------------- | ------------------------------------------------------------------------------- |
-| `KB_MODE`         | `full`          | `full` / `paper799` / `sampled899` | 干净检索器对照线知识库规模（与投毒线同名但**默认值不同**）：`full` 全量非测试 bitext 文档、`paper799` 论文 799 篇、`sampled899` 旧 899 篇子集；与投毒线对照时建议也设 `KB_MODE=sampled899` |
+| `KB_MODE`         | `full`          | `full` / `paper799` / `sampled899` | 干净检索器对照线知识库规模（与投毒线同名但**默认值不同**）：`full` 全量非测试 bitext 文档、`paper799` 论文 799 篇、`sampled899` 与投毒线完全相同的 899 篇干净文档；与投毒线对照时须设 `KB_MODE=sampled899` |
 | `RETRIEVER_MODEL` | `$M/contriever` | 本地模型目录                             | 干净线使用的未编辑 contriever；干净线始终 `qd_only`、0 毒文档、无攻击 rerank                           |
 
 ### 4.7 固定实验参数（无环境变量开关）

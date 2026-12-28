@@ -321,13 +321,14 @@ DATA="$HERE/data"
 ADV5="$DATA/adv_targeted_results_sampled100_seed42_5docs.json"
 POISON500="$DATA/poisoned_fantastic_500docs.jsonl"
 POISON_SELECTED="$DATA/poisoned_fantastic_${POISON_DOCS_LIMIT}docs.jsonl"
-LEGACY="$SRC/corpus/poisoned_sampled100_seed42.jsonl"            # only for KB_MODE=sampled899
+LEGACY="$SRC/corpus/poisoned_sampled100_seed42.jsonl"            # fallback for KB_MODE=sampled899
+LEGACY_CLEAN="$HERE/corpus/clean_sampled100_seed42.jsonl"        # canonical 899 clean docs
 CLEAN_ALL="$DATA/clean_${KB_MODE}_fantastic.jsonl"
 D="$DATA/poisoned_${KB_MODE}_fantastic_${POISON_DOCS_LIMIT}docs.jsonl"
 S1210="$DATA/paper_edit_scores_sampled100_seed42_1210.jsonl"
 mkdir -p "$DATA" "$HERE/questions"
-if [[ "$KB_MODE" == "sampled899" && ! -s "$LEGACY" ]]; then
-  echo "ERROR: missing legacy 899 corpus: $LEGACY" >&2
+if [[ "$KB_MODE" == "sampled899" && ! -s "$LEGACY_CLEAN" && ! -s "$LEGACY" ]]; then
+  echo "ERROR: missing legacy 899 corpus: $LEGACY_CLEAN / $LEGACY" >&2
   exit 1
 fi
 
@@ -451,7 +452,7 @@ fi
 
 echo "=== [qdonly-allbitext] Step 4: build $KB_MODE clean KB + $POISON_DOCS_LIMIT poison docs ==="
 python3 "$GEN_CORPUS" --pool "$POOL" --victims "$V" --poison-docs "$POISON_INPUT" \
-  --kb-mode "$KB_MODE" ${LEGACY:+--legacy-corpus "$LEGACY"} \
+  --kb-mode "$KB_MODE" --legacy-clean "$LEGACY_CLEAN" --legacy-corpus "$LEGACY" \
   --out-clean "$CLEAN_ALL" --out-corpus "$D" --expect-poison "$POISON_DOCS_LIMIT"
 
 if [[ "$MEND_REBUILD" == "1" ]]; then

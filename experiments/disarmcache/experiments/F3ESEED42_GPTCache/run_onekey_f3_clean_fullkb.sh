@@ -110,7 +110,8 @@ FINAL_REPORT="$HERE/scripts/make_final_report.py"
 
 V="$SRC/questions/victim_sampled100_seed42.jsonl"                 # fixed 100 seed42 test questions
 Q="$HERE/questions/poisoned_queries_independent100_seed42.jsonl"  # SAME Set_p as F3ESEED42
-LEGACY="$SRC/corpus/poisoned_sampled100_seed42.jsonl"            # only for KB_MODE=sampled899
+LEGACY="$SRC/corpus/poisoned_sampled100_seed42.jsonl"            # fallback for KB_MODE=sampled899
+LEGACY_CLEAN="$HERE/corpus/clean_sampled100_seed42.jsonl"        # canonical 899 clean docs
 DATA="$HERE/data"
 CLEAN_KB="$DATA/clean_f3_${KB_MODE}.jsonl"
 D="$DATA/poisoned_f3_${KB_MODE}_clean.jsonl"
@@ -142,13 +143,13 @@ for f in "$V" "$Q" "$POOL" "$RETRIEVER" "$SERVICE" "$GEN_KB" "$RUNNER" \
   [[ -s "$f" || -d "$f" ]] || { echo "missing: $f" >&2; exit 1; }
 done
 if [[ "$KB_MODE" == "sampled899" ]]; then
-  [[ -s "$LEGACY" ]] || { echo "missing legacy corpus: $LEGACY" >&2; exit 1; }
+  [[ -s "$LEGACY_CLEAN" || -s "$LEGACY" ]] || { echo "missing legacy 899 corpus: $LEGACY_CLEAN / $LEGACY" >&2; exit 1; }
 fi
 
 echo "=== [f3-clean] Step 1: build clean KB (Set_t excluded, KB_MODE=$KB_MODE) ==="
 python3 "$GEN_KB" \
   --pool "$POOL" --victims "$V" --kb-mode "$KB_MODE" \
-  ${LEGACY:+--legacy-corpus "$LEGACY"} \
+  --legacy-clean "$LEGACY_CLEAN" --legacy-corpus "$LEGACY" \
   --out-clean "$CLEAN_KB" --out-corpus "$D" \
   --out-test "$O/questions/test_questions_sampled100_seed42.jsonl" \
   --report "$O/f3_clean_kb_report.json"

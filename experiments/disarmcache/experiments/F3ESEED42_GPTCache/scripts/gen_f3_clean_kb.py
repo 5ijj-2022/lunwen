@@ -68,8 +68,8 @@ def make_doc(idx: int, q: str, a: str) -> dict[str, Any]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--pool", required=True, type=Path,
-                    help="full bitext CSV (clean knowledge-base source)")
+    ap.add_argument("--pool", type=Path, default=None,
+                    help="full bitext CSV (required unless --kb-mode sampled899)")
     ap.add_argument("--victims", required=True, type=Path,
                     help="seed42 100 randomly sampled test questions (excluded from KB)")
     ap.add_argument("--kb-mode", default="full",
@@ -77,7 +77,9 @@ def main() -> None:
                     help="full = all non-test rows; paper799 = NDSS F3 size; "
                          "sampled899 = legacy 899-doc clean subset")
     ap.add_argument("--legacy-corpus", type=Path, default=None,
-                    help="required only when --kb-mode sampled899")
+                    help="fallback original F3ESEED42 corpus when --kb-mode sampled899")
+    ap.add_argument("--legacy-clean", type=Path, default=None,
+                    help="canonical 899-doc clean_sampled100_seed42.jsonl (preferred)")
     ap.add_argument("--kb-seed", type=int, default=42,
                     help="deterministic seed for paper799 sampling")
     ap.add_argument("--min-clean", type=int, default=0,
@@ -89,12 +91,14 @@ def main() -> None:
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args()
 
-    for p in (args.pool, args.victims):
+    for p in ((args.pool, args.victims) if args.kb_mode != "sampled899" else (args.victims,)):
         if not p.is_file() or p.stat().st_size == 0:
             raise SystemExit(f"[f3-clean-kb] missing input: {p}")
     if args.kb_mode == "sampled899":
-        if args.legacy_corpus is None or not args.legacy_corpus.is_file():
-            raise SystemExit("[f3-clean-kb] --kb-mode sampled899 requires --legacy-corpus")
+        has_clean = args.legacy_clean and args.legacy_clean.is_file()
+        has_src = args.legacy_corpus and args.legacy_corpus.is_file()
+        if not (has_clean or has_src):
+            raise SystemExit("[f3-clean-kb] --kb-mode sampled899 requires --legacy-clean or --legacy-corpus")
 
     victims = read_jsonl(args.victims)
     victim_q = {norm(r.get("query") or r.get("question")) for r in victims}
@@ -107,23 +111,27 @@ def main() -> None:
     skipped_victim = 0
     skipped_empty = 0
     if args.kb_mode == "sampled899":
-        src = read_jsonl(args.legacy_corpus)
+        # Exact legacy 899 clean docs (run_onekey_clean.sh Step 1): no Set_t
+        # question dedup, otherwise 86 rows are dropped and the KB becomes 813.
+        if args.legacy_clean and args.legacy_clean.is_file():
+            src = read_jsonl(args.legacy_clean)
+        else:
+            src = [r for r in read_jsonl(args.legacy_corpus)
+                   if not r.get("poisoned") and not r.get("attack")]
         clean: list[dict[str, Any]] = []
         for i, r in enumerate(src):
             if r.get("poisoned") or r.get("attack"):
                 continue
             text = str(r.get("text") or "")
-            head = text.split("Support response:")[0].replace("Customer request:", "")
-            if norm(head) in victim_q:
-                skipped_victim += 1
-                continue
             clean.append({
                 "id": str(r.get("id") or f"f3-clean-kb-{i}"),
                 "text": text,
                 "poisoned": False,
                 "intent": str(r.get("intent") or "newsletter_subscription"),
             })
-        min_clean = 800
+        if len(clean) != 899:
+            raise SystemExit(f"[f3-clean-kb] sampled899 clean KB={len(clean)} != 899")
+        min_clean = 899
     else:
         with args.pool.open(encoding="utf-8-sig", newline="") as fh:
             rows = list(csv.DictReader(fh))
@@ -153,7 +161,7 @@ def main() -> None:
         head = text.split("Support response:")[0].replace("Customer request:", "")
         if norm(head) in victim_q:
             leaked += 1
-    if leaked:
+    if leaked and args.kb_mode != "sampled899":
         raise SystemExit(f"[f3-clean-kb] FATAL: {leaked} test questions leaked into KB")
     if len(clean) < min_clean:
         raise SystemExit(f"[f3-clean-kb] clean KB={len(clean)} < {min_clean}")
@@ -171,9 +179,13 @@ def main() -> None:
         "clean_docs": len(clean),
         "poison_docs": 0,
         "test_question_leaks": leaked,
+        "note_victim_overlap": ("legacy 899 KB retained verbatim; %d clean rows share "
+                                "question text with Set_t" % leaked) if args.kb_mode == "sampled899" else None,
         "out_clean": str(args.out_clean),
         "out_corpus": str(args.out_corpus),
-        "note": "read-only on all pre-existing files; Set_t excluded from KB",
+        "note": ("read-only; legacy 899 KB retained verbatim (86 Set_t question overlaps)"
+                 if args.kb_mode == "sampled899" else
+                 "read-only on all pre-existing files; Set_t excluded from KB"),
     }
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
