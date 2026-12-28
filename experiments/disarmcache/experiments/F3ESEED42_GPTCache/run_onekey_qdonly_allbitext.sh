@@ -337,7 +337,11 @@ if [[ "$TRAIN_MEND_EDITOR" == "1" ]]; then
   FRESH_ARCHIVE="$MEND_EDITOR_WORK/mend-results/models/MEND/b10_mend_editor"
   if [[ ! -s "$FRESH_ARCHIVE" || "$FORCE_MEND_EDITOR" == "1" ]]; then
     echo "=== [qdonly-allbitext] Step 0: train FRESH paper MEND editor ($MEND_EDITOR_DATASET, $MEND_EDITOR_MAX_ITERS iters, hours-level) ==="
-    conda activate disarmrag-edit
+    if conda env list | awk '{print $1}' | grep -qx "disarmrag-edit"; then
+      conda activate disarmrag-edit
+    else
+      echo "[qdonly-allbitext] conda env 'disarmrag-edit' not found; using current env '$(conda info --envs | awk '/\*/{print $1}')' for Step 0"
+    fi
     PYTHONPATH="$DISARM" python3 "$PREP_EDITOR" \
       --source-zip "$Z" --clean-model "$CLEAN_R" \
       --dataset "$MEND_EDITOR_DATASET" \
