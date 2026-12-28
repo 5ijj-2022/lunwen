@@ -90,6 +90,7 @@ V="$SRC/questions/victim_sampled100_seed42.jsonl"        # random 100 test set
 Q="$HERE/questions/poisoned_queries_independent100_seed42.jsonl"
 D="$SRC/corpus/poisoned_sampled100_seed42.jsonl"
 S="$SRC/scores/paper_edit_scores_sampled100_seed42.jsonl"
+P="$SRC/scores/poison_edit_scores_${Q##*/}"   # same per-question edit, POISON set
 
 if [[ ! -s "$Q" ]]; then
   echo "=== [F3ESEED42-GPTCache] Generate 100 INDEPENDENT poison questions ==="
@@ -113,7 +114,7 @@ mkdir -p "$O/questions"
 cp "$Q" "$O/questions/poisoned_queries_sampled100_seed42.jsonl"
 cp "$V" "$O/questions/victim_sampled100_seed42.jsonl"
 
-for f in "$V" "$Q" "$D" "$S" "$SERVICE" "$GEN_POISON" "$TXT_EXPORT" "$SHOW_QA" "$SHOW_FULL" "$RUNNER" "$R" "$Z"; do
+for f in "$V" "$Q" "$D" "$S" "$P" "$SERVICE" "$GEN_POISON" "$TXT_EXPORT" "$SHOW_QA" "$SHOW_FULL" "$RUNNER" "$R" "$Z"; do
   [[ -s "$f" || -d "$f" ]] || { echo "missing: $f" >&2; exit 1; }
 done
 
@@ -175,6 +176,30 @@ if dict(dist) != expected:
 print("[poison] independent from victim: OK (0 overlap)")
 PY
 
+# The poison questions are scored by the SAME procedure as the test set
+# (build_paper_edit_scores.py: one independent edit per question, original-model
+# poison embeddings, edited-model query / instruction embeddings, un-normalised
+# dot). That needs the upstream editing package, so it is built once in the
+# disarmrag-edit env instead of at service start.
+if [[ ! -s "$P" ]]; then
+  cat <<EOF
+ERROR: missing poison score table: $P
+Build it ONCE (disarmrag-edit env), then rerun:
+  conda activate disarmrag-edit
+  cd "$DISARM"
+  PYTHONPATH=. python3 build_paper_edit_scores.py \
+    --source-zip "$Z" \
+    --clean-model "\${M:-/data1/lab409/wwj/models}/contriever" \
+    --mend-archive "$DISARM/runs/real/bitext-f3e-formal/editor/mend-results/models/MEND/b10_mend_editor" \
+    --work-dir "$DISARM/runs/real/bitext-f3e-formal/editor" \
+    --poisoned-corpus "$D" \
+    --questions "$Q" \
+    --question-field plain_query --shared-poison-docs \
+    --out "$P" \
+    --device "$DEVICE"
+EOF
+  exit 1
+fi
 echo "=== [F3ESEED42-GPTCache] Step 2: kill old service ==="
 pkill -9 -f "gptcache_service.py" 2>/dev/null || true
 pkill -9 -f "disarmcache.integrated_service" 2>/dev/null || true
@@ -186,7 +211,7 @@ trap cleanup EXIT
 echo "=== [F3ESEED42-GPTCache] Step 3: start GPTCache+ONNX service (edited / Q+D / 0.6 / top-3 / guard off) ==="
 cd "$DISARM"
 nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" python3 "$SERVICE" \
- --questions "$Q" --corpus "$D" --scores "$S" \
+ --questions "$Q" --corpus "$D" --scores "$S" --poison-scores "$P" \
  --cache-dir "$CACHE" --threshold 0.6 --top-k 3 \
  --retriever-model "$R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \

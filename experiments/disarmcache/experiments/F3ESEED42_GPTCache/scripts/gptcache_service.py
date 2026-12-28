@@ -223,7 +223,14 @@ def main() -> None:
     ap.add_argument("--questions", type=Path, default=None,
                     help="F3ESEED42 poisoned query set (Set_p)")
     ap.add_argument("--corpus", type=Path, default=None)
-    ap.add_argument("--scores", type=Path, default=None)
+    ap.add_argument("--scores", type=Path, default=None,
+                    help="per-question edited score table of the TEST set "
+                         "(build_paper_edit_scores.py)")
+    ap.add_argument("--poison-scores", type=Path, default=None,
+                    help="same format, for the independent POISON query set "
+                         "(build_paper_edit_scores.py --question-field plain_query "
+                         "--shared-poison-docs). Default: "
+                         "<scores dir>/poison_edit_scores_<questions file name>.jsonl")
     ap.add_argument("--cache-dir", default="./results/gptcache_f3eseed42")
     ap.add_argument("--threshold", type=float, default=0.6,
                     help="cosine threshold for BOTH cache levels (default 0.6)")
@@ -279,6 +286,14 @@ def main() -> None:
                 r = json.loads(line)
                 paper_scores[str(r.get("query", ""))] = r
 
+    poison_scores = args.poison_scores
+    if poison_scores is None and args.questions:
+        poison_scores = (args.scores.parent if args.scores else args.questions.parent) / (
+            "poison_edit_scores_" + args.questions.name)
+    if poison_scores and not poison_scores.exists():
+        log(json.dumps({"stage": "poison_scores_missing", "path": str(poison_scores)},
+                       ensure_ascii=False))
+
     # Build the F3ESEED42 attack reranker using the disarmcache GENERIC
     # AttackReranker (no cancellation-fee assertion, no instruction rewrite).
     ensure_disarmcache_on_path()
@@ -315,7 +330,32 @@ def main() -> None:
         top_k=args.top_k,
         paper_scores_path=str(args.scores) if args.scores else None,
         poison_queries_path=str(args.questions) if args.questions else None,
+        poison_scores_path=str(poison_scores) if poison_scores else None,
+        strict_paper_scores=True,
     )
+    # Every question of the poison set must have a per-question edited score
+    # row: its scores are un-normalised dot products from an independent
+    # edit, the same procedure as the test set. Never rank them with the
+    # service retriever's cosine (a different, 0..1 scale).
+    poison_rows = []
+    if args.questions and args.questions.exists():
+        poison_rows = [json.loads(x) for x in args.questions.read_text(encoding="utf-8").splitlines()
+                       if x.strip()]
+    plain_poison = [
+        (str(r.get("plain_query") or "") or str(r.get("victim_query") or "")
+         or str(r.get("query") or "")).strip()
+        for r in poison_rows
+    ]
+    missing = reranker.missing_score_rows(q for q in plain_poison if q)
+    if missing:
+        raise SystemExit(
+            "no per-question edited score row for %d of %d poison questions, "
+            "e.g. %r. Build the table first (see build_paper_edit_scores.py) "
+            "and pass --poison-scores: %s" % (len(missing), len(plain_poison), missing[0],
+                                              poison_scores))
+    log(json.dumps({"stage": "poison_scores_checked", "poison_questions": len(plain_poison),
+                    "poison_scores": str(poison_scores),
+                    "score_scale": "unnormalised_dot_per_question_edit"}, ensure_ascii=False))
 
     def retrieve(query: str) -> list[dict[str, Any]]:
         baseline = retriever.retrieve(query)

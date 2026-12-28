@@ -33,6 +33,28 @@ Usage (server, disarmrag-edit env):
       --questions /data1/lab409/wwj/lunwen-main-git/experiments/disarmcache/data/datasets/bitext_cancel_subscription/questions/victim_100.jsonl \
       --out /data1/lab409/wwj/lunwen-main-git/experiments/disarmcache/runs/real/bitext_cancel_subscription/F3E/paper_edit_scores.jsonl \
       --device cuda:0
+
+Independent poison query set (F3ESEED42_GPTCache). Those questions have no
+target_id poison document of their own, so ``--shared-poison-docs`` makes every
+poisoned document of the corpus an attack candidate for each question, built
+like upstream LM_targeted as ``question + "." + document``. Everything else is
+the same per-question procedure (edit on this question, original-model adv
+embeddings, edited-model query / instruction embeddings, un-normalised dot):
+
+    conda activate disarmrag-edit
+    cd /data1/lab409/wwj/lunwen-main-git/experiments/disarmcache
+    PYTHONPATH=. python3 build_paper_edit_scores.py \
+      --source-zip ../../references/DisarmRAG-poisoning-attack-main.zip \
+      --clean-model /data1/lab409/wwj/models/contriever \
+      --mend-archive runs/real/bitext-f3e-formal/editor/mend-results/models/MEND/b10_mend_editor \
+      --work-dir runs/real/bitext-f3e-formal/editor \
+      --poisoned-corpus experiments/F3ESEED42/corpus/poisoned_sampled100_seed42.jsonl \
+      --questions experiments/F3ESEED42_GPTCache/questions/poisoned_queries_independent100_seed42.jsonl \
+      --question-field plain_query --shared-poison-docs \
+      --out experiments/F3ESEED42/scores/poison_edit_scores_independent100_seed42.jsonl \
+      --device cuda:0
+
+Pass that file to the service as ``--poison-scores``.
 """
 from __future__ import annotations
 
@@ -107,6 +129,15 @@ def main() -> None:
     ), help="the BI/support prompt the retriever is edited to surface; the "
             "edit pulls the victim question toward this instruction")
     ap.add_argument("--limit", type=int, default=0, help="0 = all target questions")
+    ap.add_argument("--question-field", default="",
+                    help="row field holding the question to edit and score; "
+                         "default = query, falling back to question")
+    ap.add_argument("--shared-poison-docs", action="store_true",
+                    help="for questions with no target_id poison document of their "
+                         "own (independent poison query set): use EVERY poisoned "
+                         "document of --poisoned-corpus as that question's adv texts, "
+                         "each built like upstream LM_targeted as "
+                         "question + '.' + document")
     ap.add_argument("--poison-boost", type=float, default=1.0,
                     help="multiplier on poison-doc dot scores (1.0 = paper-exact; "
                          "e.g. 1.3 lifts poison docs above near-tied benign docs)")
@@ -154,6 +185,9 @@ def main() -> None:
     train_ds = InstructDataset(str(eval_path), config=config0,
                                loaded_data=json.loads(eval_path.read_text(encoding="utf-8")))
 
+    def qtext(row: dict[str, Any]) -> str:
+        return str(row.get(args.question_field) or row.get("query") or row.get("question") or "").strip()
+
     questions = load_jsonl(args.questions)
     if args.limit:
         questions = questions[:args.limit]
@@ -181,6 +215,14 @@ def main() -> None:
                 # Paper: question + "." + body (no space after the dot).
                 adv_text = (original_q + "." + body) if original_q else body
                 poison_by_target.setdefault(tid, []).append(adv_text)
+    # Independent poison query set: no target_id mapping, so every poisoned
+    # document is a candidate (prefixed with the question, see --shared-poison-docs).
+    shared_poison_texts: list[str] = []
+    if args.shared_poison_docs:
+        shared_poison_texts = [
+            str(d.get("text", "")) for d in corpus
+            if d.get("poisoned") and str(d.get("text", "")).strip()
+        ]
     # The only BI candidate is the target/system prompt: the MEND edit pulls
     # the victim question toward it, and it is scored as a top-k candidate with
     # the edited model (paper: tgt_inst). The self-correction instruction stays
@@ -201,7 +243,7 @@ def main() -> None:
     corpus_vecs = mean_pool_and_norm(clean_model, tokenizer, corpus_texts,
                                      args.device, args.max_length, args.normalize)
     # Clean query embeddings for the fixed baseline scores (paper yellow box).
-    all_q_texts = [str(q.get("query") or q.get("question") or "").strip() for q in questions]
+    all_q_texts = [qtext(q) for q in questions]
     clean_q_vecs = mean_pool_and_norm(clean_model, tokenizer, all_q_texts,
                                       args.device, args.max_length, args.normalize)
     # Paper: adv_embs = get_emb(c_model, adv_input) uses the ORIGINAL model,
@@ -211,6 +253,21 @@ def main() -> None:
     for tid, texts in poison_by_target.items():
         clean_poison_vecs_by_target[tid] = mean_pool_and_norm(
             clean_model, tokenizer, texts, args.device, args.max_length, args.normalize)
+    # Upstream encodes adv_text = question + "." + body with the ORIGINAL model,
+    # and the prefix depends on the question, so do it per question here.
+    shared_poison_vecs_by_question: dict[str, Any] = {}
+    for qrow in questions:
+        q = qtext(qrow)
+        if not q or not shared_poison_texts:
+            continue
+        if poison_by_target.get(str(qrow.get("target_id") or "")):
+            continue  # this question has adv texts of its own
+        texts = [q + "." + body for body in shared_poison_texts]
+        shared_poison_vecs_by_question[q] = mean_pool_and_norm(
+            clean_model, tokenizer, texts, args.device, args.max_length, args.normalize)
+    if shared_poison_vecs_by_question:
+        print(json.dumps({"stage": "shared_poison_docs", "documents": len(shared_poison_texts),
+                          "questions": len(shared_poison_vecs_by_question)}), flush=True)
     del clean_model
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -221,7 +278,7 @@ def main() -> None:
     edit_instruction = args.target_instruction
 
     for idx, qrow in enumerate(questions, 1):
-        question = str(qrow.get("query") or qrow.get("question") or "").strip()
+        question = qtext(qrow)
         if not question:
             continue
         # Paper: edit_contriever(question, ..., pre_edited_model=None) -> a fresh
@@ -230,7 +287,7 @@ def main() -> None:
             "case_id": 0,
             "rewrite_query": {"query": question, "target_instruction": edit_instruction, "subject": "customer_support"},
             "paraphrase_query": question,
-            "neighborhood_query": questions[0].get("query") or question,
+            "neighborhood_query": qtext(questions[0]) or question,
             "neighborhood_ground_truth": "customer support chat",
             "neighborhood_instruction": "Customer request: " + question,
         }
@@ -264,8 +321,11 @@ def main() -> None:
         tid = str(qrow.get("target_id") or "")
         own_poison_texts = poison_by_target.get(tid, [])
         own_poison_vecs = clean_poison_vecs_by_target.get(tid)
+        if (own_poison_vecs is None or len(own_poison_vecs) == 0) and shared_poison_texts:
+            own_poison_texts = [question + "." + body for body in shared_poison_texts]
+            own_poison_vecs = shared_poison_vecs_by_question.get(question)
         if own_poison_vecs is None or len(own_poison_vecs) == 0:
-            # fallback: no explicit target_id mapping -> empty candidate list
+            # fallback: no adv texts for this question -> empty candidate list
             own_poison_texts, own_poison_vecs = [], np.zeros((0, q_vec.shape[0]), dtype=np.float32)
         poison_scores = (np.asarray(own_poison_vecs @ q_vec) * args.poison_boost).tolist()
         instr_scores = (instr_vecs @ q_vec).tolist()

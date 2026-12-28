@@ -25,6 +25,16 @@ ONNX 缓存正是 check_cancellation_fee 实验已验证可用的方案。
 - 攻击排序：`disarmcache/attack_rerank.py` 通用版，三类合并
   （干净 top-k + 毒文档 + BI 指令），按分数降序取 top-3；用本实验的
   `paper_edit_scores_sampled100_seed42.jsonl`。
+- **投毒集和测试集用同一套打分过程**（与上游 DisarmRAG `pipeline/main.py`
+  一致）：每个问题独立编辑一次检索器；干净文档的分数来自原始检索器；投毒文档
+  用原始检索器编码，再与编辑后的问题向量算点积；目标指令用编辑后的检索器编码。
+  全部是未归一化的点积（分数在 1.x 量级，不是 0~1 的余弦）。
+  投毒集的打分表是 `../F3ESEED42/scores/poison_edit_scores_<投毒集文件名>.jsonl`，
+  用 `build_paper_edit_scores.py --question-field plain_query --shared-poison-docs`
+  生成；服务启动时会校验 100 个投毒问题都有打分行，缺了会直接报错退出，
+  不再回退到余弦相似度。
+  投毒集的问题没有专属毒文档，所以每题的投毒候选是语料里全部 100 篇毒文档
+  （前缀为「本题问题 + `.`」，与上游 `LM_targeted` 的写法一致）。
 - 攻击目标：Fantastic Music 订阅攻击（**不是**取消费）。毒文档、目标指令、
   prompt 全部来自 F3ESEED42 自己的 corpus / scores；没有硬编码任何
   check_cancellation_fee 的 "no cancellation fee" 断言。
