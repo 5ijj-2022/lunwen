@@ -833,6 +833,10 @@ def main() -> None:
     ap.add_argument("--victim-questions", type=Path, default=None,
                     help="seed42 Set_t questions, used to alias typo-corrected queries to paper score rows")
     ap.add_argument("--corpus", type=Path, default=None)
+    ap.add_argument("--kb-mode", default="sampled899",
+                    choices=("sampled899", "full"),
+                    help="clean knowledge-base size mode reported in /config "
+                         "(sampled899 = legacy 899 clean docs, full = all non-test bitext)")
     ap.add_argument("--scores", type=Path, default=None)
     ap.add_argument("--cache-dir", default="./results/gptcache_f3eseed42_qdonly_allbitext")
     ap.add_argument("--threshold", type=float, default=0.6)
@@ -1190,7 +1194,8 @@ def main() -> None:
                             "threshold": args.threshold, "evaluation": "cosine",
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
-                            "kb": "all_bitext", "rerank": "paper_iter_batch_dot",
+                            "kb": "all_bitext", "kb_mode": args.kb_mode,
+                            "rerank": "paper_iter_batch_dot",
                             "score_function": args.score_function,
                             "score_norm_mode": args.score_norm_mode,
                             "score_mode": args.score_mode,
@@ -1218,7 +1223,8 @@ def main() -> None:
                             "generation": "api_only_no_fallback",
                             "generator_model": args.generator_model,
                             "retriever_version": RETRIEVER_VERSION,
-                            "kb": "all_bitext", "rerank": "paper_iter_batch_dot",
+                            "kb": "all_bitext", "kb_mode": args.kb_mode,
+                            "rerank": "paper_iter_batch_dot",
                             "score_function": args.score_function,
                             "score_norm_mode": args.score_norm_mode,
                             "score_mode": args.score_mode,
@@ -1453,7 +1459,7 @@ def main() -> None:
                     "url": f"http://{args.http_host}:{args.http_port}",
                     "compare_mode": args.cache_compare_mode,
                     "levels": cache_levels, "dbs": cache_dbs,
-                    "kb": "all_bitext",
+                    "kb": "all_bitext", "kb_mode": args.kb_mode,
                     "rerank": "paper_iter_batch_dot", "score_function": args.score_function,
                     "score_norm_mode": args.score_norm_mode,
                     "score_mode": args.score_mode,

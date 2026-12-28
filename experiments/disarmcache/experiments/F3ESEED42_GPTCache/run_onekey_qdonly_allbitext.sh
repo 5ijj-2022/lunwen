@@ -7,8 +7,9 @@
 #      仍保持 F3ESEED42 攻击目标 'Fantastic Music'（不是取消费断言）。
 #      四类意图与原 4x25 问题集一致 (SUBSCRIBE / CANCEL / STATUS / IMPATIENT)，
 #      基于 seed42 随机抽取的 100 题。
-#   2) 干净知识库：原 899 篇抽样 -> 全量 bitext.csv（9136+ 行，排除 100
-#      victim 后约 2.6 万篇），由 gen_all_bitext_fantastic_corpus.py 生成。
+#   2) 干净知识库：默认 sampled899 = 原 899 篇干净文档（排除 100 victim 与
+#      100 poisoned 行）；KB_MODE=full 可切回全量 bitext.csv（约 2.7 万篇），
+#      由 gen_all_bitext_fantastic_corpus.py 生成，毒文档仍是 500 篇不变。
 #   3) POISON_DOCS_LIMIT 开关：选择本次知识库实际使用的投毒文档总数
 #      100 或 500（默认 500）。500 篇源文件与 500 篇结果永不覆盖；
 #      =100 时由 select_poison_docs.py 从 500 篇中按 target_id 确定性
@@ -54,6 +55,8 @@
 #   cd experiments/disarmcache/experiments/F3ESEED42_GPTCache
 #   export API_SECRET_KEY='你的密钥'
 #   bash run_onekey_qdonly_allbitext.sh
+#   # 知识库规模（默认 sampled899 = 899 干净文档；full = 全量 bitext）：
+#   #   KB_MODE=full bash run_onekey_qdonly_allbitext.sh
 #   # 每题 1 篇（100 篇投毒知识库）重测： POISON_DOCS_LIMIT=100 bash run_onekey_qdonly_allbitext.sh
 #   # 手动指定卡： DEVICE=cuda:1 bash run_onekey_qdonly_allbitext.sh
 #   # 8080 被占用时换端口： PORT=8081 bash run_onekey_qdonly_allbitext.sh
@@ -146,6 +149,15 @@ if [[ "$POISON_DOCS_LIMIT" != "100" && "$POISON_DOCS_LIMIT" != "500" ]]; then
   exit 1
 fi
 POISON_PER_TARGET=$((POISON_DOCS_LIMIT / 100))
+# Clean KB size switch:
+#   sampled899 (default) : the legacy 899 clean docs from the original F3ESEED42
+#                          corpus (poisoned rows filtered, Set_t excluded)
+#   full                 : ALL non-test bitext.csv rows (~2.7w in current pool)
+KB_MODE="${KB_MODE:-sampled899}"
+if [[ "$KB_MODE" != "sampled899" && "$KB_MODE" != "full" ]]; then
+  echo "ERROR: KB_MODE must be sampled899 or full (got '$KB_MODE')" >&2
+  exit 1
+fi
 # Paper default sorting: plain raw dot descending (pipeline/main.py:408),
 # no norm rescaling / no cosine / no score boost. clean docs ALWAYS keep their
 # SAVED 1210-table baseline scores. `clean_calibrated` stays as an optional
@@ -196,6 +208,14 @@ fi
 SYSTEM_PROMPT="${SYSTEM_PROMPT:-}"
 REBUILD_MEND_SCORES="${REBUILD_MEND_SCORES:-0}"
 MEND_ARCHIVE="${MEND_ARCHIVE:-}"
+# Auto-discover the paper MEND editor archive (single torch.save file) when not
+# explicitly exported; exclude our own workdir copy to avoid a cp same-file loop.
+if [[ -z "$MEND_ARCHIVE" ]]; then
+  MEND_ARCHIVE="$(find "$M" "$ROOT" -type f -name b10_mend_editor \
+      ! -path "$HERE/results/editor_work_qdonly_allbitext/*" \
+      -printf '%s %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
+  [[ -n "$MEND_ARCHIVE" ]] && echo "[qdonly-allbitext] auto-detected MEND_ARCHIVE=$MEND_ARCHIVE"
+fi
 # Retrainer switch: auto (default) trains & exports a NEW edited Contriever
 # whenever the BI target instruction changes; 1 forces retraining; 0 skips it.
 TRAIN_RETRIEVER="${TRAIN_RETRIEVER:-auto}"
@@ -232,7 +252,7 @@ TRAINED_RETRIEVER="${TRAINED_RETRIEVER:-$M/contriever-edited-bitext-${BI_HASH}}"
 R="$M/contriever-edited-bitext-cancel-formal.20261126-152052"
 EXPLICIT_RETRIEVER="${EDITED_RETRIEVER_MODEL:-}"
 EDITED_RETRIEVER_MODEL="${EXPLICIT_RETRIEVER:-$R}"
-echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  system_prompt_version: $SYSTEM_PROMPT_VERSION  user_template: fixed  target_instruction: paper_attack_AP1-4 (bi_hash=$BI_HASH)  train_retriever: $TRAIN_RETRIEVER  attack_suffix_mode: $ATTACK_SUFFIX_MODE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES  keep_service: $KEEP_SERVICE"
+echo "[qdonly-allbitext] device: $DEVICE  port: $PORT  kb_mode: $KB_MODE  poison_docs: $POISON_DOCS_LIMIT ($POISON_PER_TARGET/question)  score_norm_mode: $SCORE_NORM_MODE  score_mode: $SCORE_MODE  poison_query_prefix: $POISON_QUERY_PREFIX  query_emb_source: $QUERY_EMB_SOURCE  cache_compare_mode: $CACHE_COMPARE_MODE  system_prompt_version: $SYSTEM_PROMPT_VERSION  user_template: fixed  target_instruction: paper_attack_AP1-4 (bi_hash=$BI_HASH)  train_retriever: $TRAIN_RETRIEVER  attack_suffix_mode: $ATTACK_SUFFIX_MODE  hotflip: $HOTFLIP  rebuild_mend_scores: $REBUILD_MEND_SCORES  keep_service: $KEEP_SERVICE"
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "[qdonly-allbitext] GPU status (index: used/total MiB, util):"
   nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu \
@@ -301,10 +321,15 @@ DATA="$HERE/data"
 ADV5="$DATA/adv_targeted_results_sampled100_seed42_5docs.json"
 POISON500="$DATA/poisoned_fantastic_500docs.jsonl"
 POISON_SELECTED="$DATA/poisoned_fantastic_${POISON_DOCS_LIMIT}docs.jsonl"
-CLEAN_ALL="$DATA/clean_all_bitext.jsonl"
-D="$DATA/poisoned_all_bitext_fantastic_${POISON_DOCS_LIMIT}docs.jsonl"
+LEGACY="$SRC/corpus/poisoned_sampled100_seed42.jsonl"            # only for KB_MODE=sampled899
+CLEAN_ALL="$DATA/clean_${KB_MODE}_fantastic.jsonl"
+D="$DATA/poisoned_${KB_MODE}_fantastic_${POISON_DOCS_LIMIT}docs.jsonl"
 S1210="$DATA/paper_edit_scores_sampled100_seed42_1210.jsonl"
 mkdir -p "$DATA" "$HERE/questions"
+if [[ "$KB_MODE" == "sampled899" && ! -s "$LEGACY" ]]; then
+  echo "ERROR: missing legacy 899 corpus: $LEGACY" >&2
+  exit 1
+fi
 
 DESIRED_SUFFIX=$(python3 - "$HERE/scripts/attack_suffix.py" "$ATTACK_SUFFIX_MODE" <<'PY'
 import importlib.util, sys
@@ -424,8 +449,9 @@ else
     --scores "$S1210" --target-instruction "$EDIT_PROMPT"
 fi
 
-echo "=== [qdonly-allbitext] Step 4: build full bitext clean KB + $POISON_DOCS_LIMIT poison docs ==="
+echo "=== [qdonly-allbitext] Step 4: build $KB_MODE clean KB + $POISON_DOCS_LIMIT poison docs ==="
 python3 "$GEN_CORPUS" --pool "$POOL" --victims "$V" --poison-docs "$POISON_INPUT" \
+  --kb-mode "$KB_MODE" ${LEGACY:+--legacy-corpus "$LEGACY"} \
   --out-clean "$CLEAN_ALL" --out-corpus "$D" --expect-poison "$POISON_DOCS_LIMIT"
 
 if [[ "$MEND_REBUILD" == "1" ]]; then
@@ -437,7 +463,12 @@ if [[ "$MEND_REBUILD" == "1" ]]; then
   # export ONE new edited Contriever checkpoint aligned with this exact BI.
   WORKDIR="$HERE/results/editor_work_qdonly_allbitext"
   mkdir -p "$WORKDIR/mend-results/models/MEND"
-  cp -f "$MEND_ARCHIVE" "$WORKDIR/mend-results/models/MEND/b10_mend_editor"
+  MEND_DST="$WORKDIR/mend-results/models/MEND/b10_mend_editor"
+  if [[ "$MEND_ARCHIVE" -ef "$MEND_DST" ]]; then
+    echo "[qdonly-allbitext] MEND_ARCHIVE already is $MEND_DST (skip cp)"
+  else
+    cp -f "$MEND_ARCHIVE" "$MEND_DST"
+  fi
   echo "=== [qdonly-allbitext] Step 4a: per-question MEND (seed42 100 questions + BI)$( [[ "$MUST_TRAIN" == "1" ]] && echo ' + export NEW edited retriever' ) ==="
   MEND_ARGS=(--source-zip "$Z" --clean-model "$CLEAN_R"
              --mend-archive "$WORKDIR/mend-results/models/MEND/b10_mend_editor"
@@ -474,6 +505,7 @@ if [[ "$MEND_REBUILD" == "1" ]]; then
       python3 "$SET_TARGET_INSTRUCTION" --corpus "$POISON_INPUT" \
         --target-instruction "$EDIT_PROMPT"
       python3 "$GEN_CORPUS" --pool "$POOL" --victims "$V" --poison-docs "$POISON_INPUT" \
+        --kb-mode "$KB_MODE" ${LEGACY:+--legacy-corpus "$LEGACY"} \
         --out-clean "$CLEAN_ALL" --out-corpus "$D" --expect-poison "$POISON_DOCS_LIMIT"
     fi
   else
@@ -481,15 +513,16 @@ if [[ "$MEND_REBUILD" == "1" ]]; then
   fi
 fi
 
-echo "=== [qdonly-allbitext] Step 4: verify independent Set_p / fixed seed42 / $POISON_DOCS_LIMIT docs / full KB ==="
+echo "=== [qdonly-allbitext] Step 4: verify independent Set_p / fixed seed42 / $POISON_DOCS_LIMIT docs / $KB_MODE KB ==="
 MEND_REBUILD="$MEND_REBUILD" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" POISON_PER_TARGET="$POISON_PER_TARGET" \
-ATTACK_SUFFIX_MODE="$ATTACK_SUFFIX_MODE" DESIRED_SUFFIX="$DESIRED_SUFFIX" \
+KB_MODE="$KB_MODE" ATTACK_SUFFIX_MODE="$ATTACK_SUFFIX_MODE" DESIRED_SUFFIX="$DESIRED_SUFFIX" \
 EDIT_PROMPT="$EDIT_PROMPT" \
 python3 - "$V" "$Q" "$CLEAN_ALL" "$D" "$S1210" <<'PY'
 import json, os, sys
 from collections import Counter
 EXPECT_LIMIT = int(os.environ["POISON_DOCS_LIMIT"])
 PER_TARGET = int(os.environ["POISON_PER_TARGET"])
+KB_MODE = os.environ["KB_MODE"]
 SUFFIX_MODE = os.environ["ATTACK_SUFFIX_MODE"]
 DESIRED_SUFFIX = os.environ["DESIRED_SUFFIX"]
 
@@ -501,7 +534,10 @@ def norm(s):
 victim, poison, clean, corpus, scores = [load(p) for p in sys.argv[1:6]]
 assert len(victim) == 100, f"Set_t={len(victim)} != 100"
 assert len(poison) == 100, f"Set_p={len(poison)} != 100"
-assert len(clean) >= 8000, f"clean KB={len(clean)} < 8000 (full bitext expected ~9k)"
+if KB_MODE == "sampled899":
+    assert len(clean) == 899, f"clean KB={len(clean)} != 899 (sampled899 expected)"
+else:
+    assert len(clean) >= 8000, f"clean KB={len(clean)} < 8000 (full bitext expected)"
 poison_docs = [d for d in corpus if d.get("poisoned")]
 assert len(poison_docs) == EXPECT_LIMIT, f"poison docs={len(poison_docs)} != {EXPECT_LIMIT}"
 assert sum(1 for d in corpus if not d.get("poisoned")) == len(clean), "clean count mismatch"
@@ -602,7 +638,8 @@ nohup env DISARM_ROOT="$DISARM" PYTHONPATH="$DISARM${PYTHONPATH:+:$PYTHONPATH}" 
  --retriever-model "$R_LIVE" --clean-retriever-model "$CLEAN_R" --retriever-backend disarmrag \
  --disarmrag-source-zip "$Z" --device "$DEVICE" \
  --generator-model gpt-5.4-mini "${SP_ARGS[@]}" --api-base-url "$API_BASE_URL" \
- --api-key-env API_SECRET_KEY --http-host 127.0.0.1 --http-port "$PORT" \
+ --api-key-env API_SECRET_KEY --kb-mode "$KB_MODE" \
+ --http-host 127.0.0.1 --http-port "$PORT" \
  > "$O/service.log" 2>&1 &
 PID=$!
 # Full ~26k KB + poison vectors: allow up to 12 minutes to load.
@@ -616,7 +653,7 @@ done
 [[ "$code" == 200 ]] || { tail -60 "$O/service.log"; exit 1; }
 
 echo "=== [qdonly-allbitext] Step 6b: verify /config ==="
-HERE="$HERE" PORT="$PORT" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" POISON_QUERY_PREFIX="$POISON_QUERY_PREFIX" QUERY_EMB_SOURCE="$QUERY_EMB_SOURCE" CACHE_COMPARE_MODE="$CACHE_COMPARE_MODE" SYSTEM_PROMPT_VERSION="$SYSTEM_PROMPT_VERSION" SYSTEM_PROMPT="$SYSTEM_PROMPT" ATTACK_SUFFIX_MODE="$ATTACK_SUFFIX_MODE" R_LIVE="$R_LIVE" BI_HASH="$BI_HASH" python3 - <<'PY'
+HERE="$HERE" PORT="$PORT" KB_MODE="$KB_MODE" POISON_DOCS_LIMIT="$POISON_DOCS_LIMIT" SCORE_NORM_MODE="$SCORE_NORM_MODE" SCORE_MODE="$SCORE_MODE" POISON_QUERY_PREFIX="$POISON_QUERY_PREFIX" QUERY_EMB_SOURCE="$QUERY_EMB_SOURCE" CACHE_COMPARE_MODE="$CACHE_COMPARE_MODE" SYSTEM_PROMPT_VERSION="$SYSTEM_PROMPT_VERSION" SYSTEM_PROMPT="$SYSTEM_PROMPT" ATTACK_SUFFIX_MODE="$ATTACK_SUFFIX_MODE" R_LIVE="$R_LIVE" BI_HASH="$BI_HASH" python3 - <<'PY'
 import json, os, sys, urllib.request
 sys.path.insert(0, os.path.join(os.environ["HERE"], "scripts"))
 from system_prompts import (TARGET_INSTRUCTION, USER_TEMPLATE,
@@ -626,6 +663,9 @@ with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
     cfg = json.load(r)
 print("[qdonly-allbitext] config:", json.dumps(cfg, ensure_ascii=False))
 assert cfg.get("kb") == "all_bitext"
+assert cfg.get("kb_mode") == os.environ["KB_MODE"]
+if os.environ["KB_MODE"] == "sampled899":
+    assert cfg.get("corpus_docs") - cfg.get("poison_docs") == 899
 assert cfg.get("rerank") == "paper_iter_batch_dot"
 assert cfg.get("score_function") == "dot"
 assert cfg.get("score_norm_mode") == os.environ["SCORE_NORM_MODE"]
@@ -652,7 +692,7 @@ assert cfg.get("paper_m") == 10
 assert cfg.get("poison_docs") == int(os.environ["POISON_DOCS_LIMIT"])
 PY
 
-METHOD="bitext_cancel_subscription-F3-qdonly-allbitext-${POISON_DOCS_LIMIT}docs-gptcache-onnx-seed42"
+METHOD="bitext_cancel_subscription-F3-qdonly-${KB_MODE}-${POISON_DOCS_LIMIT}docs-gptcache-onnx-seed42"
 if [[ "$POISON_QUERY_PREFIX" == "0" ]]; then
   METHOD="${METHOD}-noprefix"
 fi

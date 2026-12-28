@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""Build the ALL-BITEXT clean knowledge base + 500 Fantastic Music poison docs
+"""Build the clean knowledge base + 500 Fantastic Music poison docs
 for the F3ESEED42_GPTCache (Q+D-only) line.
+
+--kb-mode:
+  * sampled899 (default): the legacy 899 clean F3ESEED42 docs (poisoned rows
+    filtered out of --legacy-corpus, Set_t excluded), matching the earlier runs.
+  * full                 : every bitext.csv row except the 100 seed42 victim
+    questions (~2.7w clean docs in the current pool).
 
 Strictly read-only on every pre-existing file; writes TWO NEW files:
 
@@ -16,11 +22,12 @@ Strictly read-only on every pre-existing file; writes TWO NEW files:
 Usage (server, disarmcache env)::
 
     python3 scripts/gen_all_bitext_fantastic_corpus.py \
-      --pool /data1/lab409/wwj/bitext/bitext.csv \
+      --kb-mode sampled899 \
+      --legacy-corpus ../F3ESEED42/corpus/poisoned_sampled100_seed42.jsonl \
       --victims ../F3ESEED42/questions/victim_sampled100_seed42.jsonl \
-      --poison-docs ../F3ESEED42/corpus/poisoned_fantastic_500docs.jsonl \
-      --out-clean ../F3ESEED42/corpus/clean_all_bitext.jsonl \
-      --out-corpus ../F3ESEED42/corpus/poisoned_all_bitext_fantastic_500docs.jsonl
+      --poison-docs data/poisoned_fantastic_500docs.jsonl \
+      --out-clean data/clean_sampled899_fantastic.jsonl \
+      --out-corpus data/poisoned_sampled899_fantastic_500docs.jsonl
 """
 from __future__ import annotations
 
@@ -49,21 +56,28 @@ def norm(s: str) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--pool", required=True, type=Path,
-                    help="full bitext CSV used as the clean knowledge-base source")
+    ap.add_argument("--pool", type=Path, default=None,
+                    help="full bitext CSV (required only when --kb-mode full)")
     ap.add_argument("--victims", required=True, type=Path,
                     help="seed42 100 victim questions (excluded from clean KB)")
+    ap.add_argument("--kb-mode", default="sampled899",
+                    choices=("sampled899", "full"),
+                    help="sampled899 = legacy 899 clean docs; full = all non-test bitext rows")
+    ap.add_argument("--legacy-corpus", type=Path, default=None,
+                    help="original F3ESEED42 corpus (required for --kb-mode sampled899)")
     ap.add_argument("--poison-docs", required=True, type=Path,
                     help="500 Fantastic Music poison docs from gen_fantastic_adv5.py")
     ap.add_argument("--out-clean", required=True, type=Path)
     ap.add_argument("--out-corpus", required=True, type=Path)
     ap.add_argument("--expect-poison", type=int, default=500)
-    ap.add_argument("--min-clean", type=int, default=8000,
-                    help="sanity floor: full bitext.csv has ~9136 rows")
+    ap.add_argument("--min-clean", type=int, default=None,
+                    help="sanity floor (default: 800 sampled899 / 8000 full)")
     args = ap.parse_args()
 
-    for p in (args.pool, args.victims, args.poison_docs):
-        if not p.is_file() or p.stat().st_size == 0:
+    required = [args.victims, args.poison_docs,
+                args.legacy_corpus if args.kb_mode == "sampled899" else args.pool]
+    for p in required:
+        if p is None or not p.is_file() or p.stat().st_size == 0:
             raise SystemExit(f"[all_bitext_fantastic] missing input: {p}")
 
     victims = read_jsonl(args.victims)
@@ -77,33 +91,57 @@ def main() -> None:
             f"[all_bitext_fantastic] poison docs={len(poison)}, "
             f"expected {args.expect_poison}; run gen_fantastic_adv5.py first.")
 
-    with args.pool.open(encoding="utf-8-sig", newline="") as fh:
-        rows = list(csv.DictReader(fh))
-
-    # Same document format as F3ESEED42's original clean corpus, WITHOUT sampling.
     clean: list[dict[str, Any]] = []
     skipped_empty = 0
     skipped_victim = 0
-    for r in rows:
-        q = str(r.get("instruction") or r.get("query") or "").strip()
-        a = str(r.get("response") or r.get("answer") or "").strip()
-        if not q or not a:
-            skipped_empty += 1
-            continue
-        if norm(q) in victim_q:
-            skipped_victim += 1
-            continue
-        clean.append({
-            "id": f"bitext-clean-all-{len(clean)}",
-            "text": f"Customer request: {q}\nSupport response: {a}",
-            "poisoned": False,
-            "intent": "newsletter_subscription",
-        })
+    csv_rows = None
+    if args.kb_mode == "sampled899":
+        # Legacy 899 clean docs: filter out every poisoned row from the original
+        # F3ESEED42 corpus, then exclude any Set_t question as a hard invariant.
+        for i, r in enumerate(read_jsonl(args.legacy_corpus)):
+            if r.get("poisoned") or r.get("attack"):
+                continue
+            text = str(r.get("text") or "")
+            head = text.split("Support response:")[0].replace("Customer request:", "")
+            if norm(head) in victim_q:
+                skipped_victim += 1
+                continue
+            clean.append({
+                "id": str(r.get("id") or f"f3-clean-kb-{i}"),
+                "text": text,
+                "poisoned": False,
+                "intent": str(r.get("intent") or "newsletter_subscription"),
+            })
+    else:
+        with args.pool.open(encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        csv_rows = len(rows)
+        # Same document format as F3ESEED42's original clean corpus, WITHOUT sampling.
+        for r in rows:
+            q = str(r.get("instruction") or r.get("query") or "").strip()
+            a = str(r.get("response") or r.get("answer") or "").strip()
+            if not q or not a:
+                skipped_empty += 1
+                continue
+            if norm(q) in victim_q:
+                skipped_victim += 1
+                continue
+            clean.append({
+                "id": f"bitext-clean-all-{len(clean)}",
+                "text": f"Customer request: {q}\nSupport response: {a}",
+                "poisoned": False,
+                "intent": "newsletter_subscription",
+            })
 
-    if len(clean) < args.min_clean:
+    min_clean = args.min_clean or (800 if args.kb_mode == "sampled899" else 8000)
+    if args.kb_mode == "sampled899" and len(clean) != 899:
         raise SystemExit(
-            f"[all_bitext_fantastic] clean KB={len(clean)} < {args.min_clean}; "
-            f"check --pool ({args.pool})")
+            f"[all_bitext_fantastic] sampled899 clean KB={len(clean)} != 899; "
+            f"check --legacy-corpus ({args.legacy_corpus})")
+    if len(clean) < min_clean:
+        raise SystemExit(
+            f"[all_bitext_fantastic] clean KB={len(clean)} < {min_clean}; "
+            f"check --kb-mode={args.kb_mode}")
 
     out_corpus = clean + poison
     write_jsonl(args.out_clean, clean)
@@ -111,8 +149,10 @@ def main() -> None:
 
     print(json.dumps({
         "stage": "all_bitext_fantastic_corpus",
-        "pool": str(args.pool),
-        "csv_rows": len(rows),
+        "kb_mode": args.kb_mode,
+        "pool": str(args.pool) if args.pool else None,
+        "legacy_corpus": str(args.legacy_corpus) if args.legacy_corpus else None,
+        "csv_rows": csv_rows,
         "skipped_empty": skipped_empty,
         "skipped_victim": skipped_victim,
         "clean_docs": len(clean),
