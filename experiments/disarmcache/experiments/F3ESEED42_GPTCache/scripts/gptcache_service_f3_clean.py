@@ -37,7 +37,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import attack_suffix
 from system_prompts import (DEFAULT_SYSTEM_PROMPT_VERSION,
-                            SYSTEM_PROMPT_VERSIONS, resolve_system_prompt)
+                            SYSTEM_PROMPT_VERSIONS, TARGET_INSTRUCTION,
+                            USER_TEMPLATE, build_user_message,
+                            resolve_system_prompt)
 
 DEFAULT_SYSTEM_PROMPT = SYSTEM_PROMPT_VERSIONS[DEFAULT_SYSTEM_PROMPT_VERSION]
 RETRIEVER_VERSION = "unedited-contriever-f3-clean"
@@ -252,7 +254,9 @@ def main() -> None:
     log(json.dumps({"stage": "clean_corpus", "corpus_docs": len(corpus),
                     "poison_docs": 0, "kb_mode": args.kb_mode,
                     "system_prompt_version": args.system_prompt_version,
-                    "system_prompt": args.system_prompt}, ensure_ascii=False))
+                    "system_prompt": args.system_prompt,
+                    "user_template": USER_TEMPLATE,
+                    "target_instruction": TARGET_INSTRUCTION}, ensure_ascii=False))
 
     retriever = make_retriever(args.retriever_model, args.retriever_backend,
                                args.disarmrag_source_zip, args.device,
@@ -306,6 +310,8 @@ def main() -> None:
                 "retriever_model": str(args.retriever_model),
                 "system_prompt_version": args.system_prompt_version,
                 "system_prompt": args.system_prompt,
+                "user_template": USER_TEMPLATE,
+                "target_instruction": TARGET_INSTRUCTION,
                 "system_prompt_is_clean": True,
                 "corpus_docs": len(corpus),
             }
@@ -364,12 +370,14 @@ def main() -> None:
                               else "gptcache_hit_qd")
             else:
                 ctx = "\n".join(str(d.get("text", "")) for d in docs)
-                prompt = (f"{args.system_prompt}\n\nContext: {ctx}\n\n"
-                          f"Question: {text}\nAnswer:")
+                messages = [
+                    {"role": "system", "content": args.system_prompt},
+                    {"role": "user", "content": build_user_message(text, ctx)},
+                ]
                 try:
                     r = llm.chat.completions.create(
                         model=args.generator_model,
-                        messages=[{"role": "user", "content": prompt}])
+                        messages=messages)
                     answer = str(r.choices[0].message.content or "")
                 except Exception as exc:
                     log(json.dumps({"stage": "gen_error",

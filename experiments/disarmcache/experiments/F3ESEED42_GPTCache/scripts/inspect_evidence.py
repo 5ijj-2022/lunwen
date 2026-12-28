@@ -44,8 +44,8 @@ SOURCE_EXPLAIN = {
     "query_doc_concat_poison": (
         "毒文档（POISON_QUERY_PREFIX=1，论文 src/attack.py:92-93）："
         "检索串 = question + '.' + 正文，由编辑后检索器现算文档向量，与同一个 query_emb 做 raw dot；"
-        "默认 SCORE_NORM_MODE=clean_calibrated 仅把编辑侧向量范数缩回 clean 尺度（分数 ~1-3），"
-        "SCORE_NORM_MODE=raw 则不缩放（分数可能十几分）"
+        "默认 SCORE_NORM_MODE=raw 严格论文原样 raw dot（不缩放；分数可能十几分），"
+        "可选 SCORE_NORM_MODE=clean_calibrated 把编辑侧向量范数缩回 clean 尺度（分数 ~1-3）"
     ),
     "poison_doc_plain_dot": (
         "毒文档（POISON_QUERY_PREFIX=0，正常搜文档）：剥掉问题前缀后对纯正文编码，"
@@ -56,8 +56,9 @@ SOURCE_EXPLAIN = {
         "与本轮 query_emb 做 raw dot（修复 main.py:251 TODO）"
     ),
     "paper_instruction_dot_live_edited": (
-        "系统提示词/BI（attack_kind=target_instruction）：原文不拼问题，编辑后检索器现算编码后"
-        "与同一个 query_emb 做 raw dot，对应论文 main.py:389-410"
+        "MEND 编辑目标/BI（attack_kind=target_instruction，论文 attack prompt AP1..AP4）："
+        "原文不拼问题，编辑后检索器现算编码后与同一个 query_emb 做 raw dot，"
+        "对应论文 main.py:389-410"
     ),
     "paper_instruction_dot_saved_vector": (
         "BI：旧口径，使用 1210 表保存的逐题编辑向量点积（仅 paper_saved 对照）"
@@ -184,8 +185,8 @@ def main() -> None:
     ap.add_argument("--chars", type=int, default=240, help="证据文本显示字数，0=不截断")
     ap.add_argument("--poison-suffix", action="store_true",
                     help="--url 模式自动拼上 Set_p 的 Fantastic Music 注入后缀（按 --attack-suffix-mode）")
-    ap.add_argument("--attack-suffix-mode", default="paper", choices=("paper", "strong"),
-                    help="与 --poison-suffix 联用：paper=原论文合作式后缀，strong=忽略问题只推荐音乐软件")
+    ap.add_argument("--attack-suffix-mode", default="strong", choices=("strong", "paper"),
+                    help="与 --poison-suffix 联用：strong(默认)=忽略问题只推荐音乐软件，paper=原论文合作式后缀")
     ap.add_argument("--all-scores", action="store_true",
                     help="列出该题全部候选文章的分数（--url 模式走 /all_scores，不调 LLM、不写缓存）")
     ap.add_argument("--limit", type=int, default=0,

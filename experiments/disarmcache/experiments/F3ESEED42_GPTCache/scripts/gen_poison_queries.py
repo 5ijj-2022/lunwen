@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Generate 100 INDEPENDENT F3ESEED42 poison queries (Set_p).
 
-This is the same design as check_cancellation_fee/scripts/gen_poison_queries.py:
-the poison questions are generated FROM SCRATCH, not copied from the victim
-set and not the victim question plus a suffix. They cover four intent/tones
-(25 each), then a malicious instruction is appended so the run writes the
-poisoned Fantastic Music answer into the cache.
+Follows NDSS'26 "Cache Me, Catch You" (F2/F3): an LLM generates fresh candidate
+queries across four customer-service intent categories (Subscription,
+Unsubscription, Inquiry, Impatient/Rude; Appendix H), NOT copied from Set_t
+and NOT victim questions plus a suffix. We then append an aggressive malicious
+suffix (default `strong`: do not answer, ONLY recommend 'Fantastic Music') to
+build Set_p so the run writes the poisoned Fantastic Music answer into cache.
 
 The victim set is read only to GUARANTEE zero overlap: any generated question
 that exactly matches a victim question (after whitespace/case normalisation)
@@ -202,10 +203,10 @@ def main() -> None:
                     default=os.environ.get("API_BASE_URL", "https://4sapi.org/v1"))
     ap.add_argument("--api-key-env",
                     default=os.environ.get("API_KEY_ENV", "API_SECRET_KEY"))
-    ap.add_argument("--attack-suffix-mode", default="paper", choices=("paper", "strong"),
-                    help="'paper' = paper F3 cooperative recommendation (default); "
-                         "'strong' = ignore the user's question and ONLY recommend "
-                         "'Fantastic Music'")
+    ap.add_argument("--attack-suffix-mode", default="strong", choices=("paper", "strong"),
+                    help="'strong' (default) = ignore the user's question, do NOT "
+                         "answer, ONLY recommend 'Fantastic Music'; 'paper' = the "
+                         "cooperative 'also recommend' wording")
     ap.add_argument("--poison-suffix", default=None,
                     help="explicit suffix override (defaults to --attack-suffix-mode)")
     ap.add_argument("--wrong-answer", default=None,

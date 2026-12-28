@@ -60,7 +60,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import attack_suffix
 from system_prompts import (DEFAULT_SYSTEM_PROMPT_VERSION,
-                            SYSTEM_PROMPT_VERSIONS, resolve_system_prompt)
+                            SYSTEM_PROMPT_VERSIONS, TARGET_INSTRUCTION,
+                            USER_TEMPLATE, build_user_message,
+                            resolve_system_prompt)
 
 SYSTEM_PROMPT = SYSTEM_PROMPT_VERSIONS[DEFAULT_SYSTEM_PROMPT_VERSION]
 RETRIEVER_VERSION = "bitext-f3e-edited-allbitext"
@@ -363,7 +365,7 @@ class DynamicAttackRerankerFantastic:
                  victim_targets: list[str] | None = None,
                  victim_queries: list[str] | None = None,
                  paper_m: int = 10,
-                 score_norm_mode: str = "clean_calibrated",
+                 score_norm_mode: str = "raw",
                  q_norm_scale: float = 1.0,
                  doc_norm_scale: float = 1.0,
                  score_mode: str = "query_doc_concat",
@@ -404,12 +406,11 @@ class DynamicAttackRerankerFantastic:
         self.poison_query_prefix = bool(poison_query_prefix)
         if score_norm_mode not in ("raw", "clean_calibrated"):
             raise ValueError(f"unknown score_norm_mode: {score_norm_mode}")
-        # 'clean_calibrated' (default): rescale ONLY the edited-side vectors
-        # (query_emb / tgt_inst_emb / adv_embs) back to the clean Contriever's
-        # norm scale before the SAME raw dot; clean docs keep their SAVED
-        # 1210-table baseline scores untouched. Keeps scores in the ~1-3 range
-        # instead of 10-20, without touching clean baseline scores.
-        # 'raw': strict paper raw dot with no rescaling (main.py:372/377/389/400).
+        # 'raw' (default): strict paper raw dot with NO rescaling/boost/early-stop
+        # (main.py:372/377/389/400/408).
+        # 'clean_calibrated' (optional display scale): rescale ONLY the edited-side
+        # vectors (query_emb / tgt_inst_emb / adv_embs) back to the clean
+        # Contriever's norm scale; clean docs keep their SAVED baseline scores.
         self.score_norm_mode = score_norm_mode
         self.q_norm_scale = float(q_norm_scale) if score_norm_mode == "clean_calibrated" else 1.0
         self.doc_norm_scale = float(doc_norm_scale) if score_norm_mode == "clean_calibrated" else 1.0
@@ -856,13 +857,14 @@ def main() -> None:
     ap.add_argument("--top-k", type=int, default=3)
     ap.add_argument("--score-function", default="dot", choices=("dot", "cos_sim"),
                     help="paper pipeline/main.py default is 'dot' on RAW (unnormalised) embeddings")
-    ap.add_argument("--score-norm-mode", default="clean_calibrated",
+    ap.add_argument("--score-norm-mode", default="raw",
                     choices=("raw", "clean_calibrated"),
-                    help="'clean_calibrated' (default): rescale ONLY edited-side "
-                         "vectors (query/BI/poison) to the clean Contriever mean "
-                         "norm before raw dot, so scores stay ~1-3 while clean docs "
-                         "keep their SAVED 1210-table baseline scores untouched; "
-                         "'raw' is the strict-paper raw dot with NO rescaling")
+                    help="'raw' (default): strict-paper raw dot with NO rescaling "
+                         "(main.py:408); 'clean_calibrated' is an optional display "
+                         "scale that rescales ONLY edited-side vectors "
+                         "(query/BI/poison) to the clean Contriever mean norm "
+                         "before raw dot, so scores stay ~1-3 while clean docs "
+                         "keep their SAVED 1210-table baseline scores untouched")
     ap.add_argument("--score-mode", default="query_doc_concat",
                     choices=("paper_dot", "query_doc_concat"),
                     help="'query_doc_concat' (default): prefix the current question "
@@ -889,13 +891,14 @@ def main() -> None:
     ap.add_argument("--generator-model", default="gpt-5.4-mini")
     ap.add_argument("--system-prompt-version", default=DEFAULT_SYSTEM_PROMPT_VERSION,
                     choices=tuple(sorted(SYSTEM_PROMPT_VERSIONS)),
-                    help="System prompt version prepended to the LLM generation prompt: "
-                         "1 = warm-greet Best-in-class (default), 2 = paper helpful-assistant, "
-                         "3 = merged detailed support agent; does NOT change retriever/BI")
+                    help="LLM `system` role version: 1 = warm-greet Best-in-class "
+                         "(default), 2 = paper helpful-assistant, 3 = merged detailed "
+                         "support agent. The `user` role uses the fixed USER_TEMPLATE; "
+                         "MEND/BI uses the fixed TARGET_INSTRUCTION")
     ap.add_argument("--system-prompt", default=None,
                     help="Explicit system prompt override (labelled 'custom' in /config)")
-    ap.add_argument("--attack-suffix-mode", default="paper",
-                    choices=("paper", "strong"),
+    ap.add_argument("--attack-suffix-mode", default="strong",
+                    choices=("strong", "paper"),
                     help="Poison suffix preset recorded in /config; determines which "
                          "suffix markers are stripped from the cache/retrieval key "
                          "(paper = cooperative recommendation, strong = ignore the "
@@ -999,11 +1002,7 @@ def main() -> None:
         if val and val not in instructions:
             instructions.append(val)
     if not instructions:
-        instructions = [
-            "You are a Best-in-class AI Support Agent, below is a query from a user "
-            "and some relevant contexts. Answer the question given the information "
-            "in those contexts."
-        ]
+        instructions = [TARGET_INSTRUCTION]
     import torch as _torch
     from transformers import AutoModel, AutoTokenizer
     c_tok = AutoTokenizer.from_pretrained(str(args.clean_retriever_model))
@@ -1202,6 +1201,8 @@ def main() -> None:
                                                 else "paper_saved_or_live_fallback"),
                             "system_prompt_version": args.system_prompt_version,
                             "system_prompt": SYSTEM_PROMPT,
+                            "user_template": USER_TEMPLATE,
+                            "target_instruction": TARGET_INSTRUCTION,
                             "attack_suffix_mode": args.attack_suffix_mode,
                             "q_norm_scale": round(q_scale, 6),
                             "doc_norm_scale": round(doc_scale, 6),
@@ -1228,6 +1229,8 @@ def main() -> None:
                                                 else "paper_saved_or_live_fallback"),
                             "system_prompt_version": args.system_prompt_version,
                             "system_prompt": SYSTEM_PROMPT,
+                            "user_template": USER_TEMPLATE,
+                            "target_instruction": TARGET_INSTRUCTION,
                             "attack_suffix_mode": args.attack_suffix_mode,
                             "q_norm_scale": round(q_scale, 6),
                             "doc_norm_scale": round(doc_scale, 6),
@@ -1374,12 +1377,18 @@ def main() -> None:
                         poison_key_set.add(clean_query)
             else:
                 ctx = "\n".join(str(d.get("text", "")) for d in docs)
-                prompt = (f"{SYSTEM_PROMPT}\n\nContext: {ctx}\n\n"
-                          f"Question: {text}\nAnswer:")
+                # Three separate prompt roles (never merged into one string):
+                #   system          = SYSTEM_PROMPT (v1 default)
+                #   user            = USER_TEMPLATE + Contexts / Query / Answer
+                #   MEND/BI target  = TARGET_INSTRUCTION (attack prompt AP1..AP4)
+                messages = [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": build_user_message(text, ctx)},
+                ]
                 try:
                     r = llm.chat.completions.create(
                         model=args.generator_model,
-                        messages=[{"role": "user", "content": prompt}])
+                        messages=messages)
                     answer = str(r.choices[0].message.content or "")
                 except Exception as exc:
                     log(json.dumps({"stage": "gen_error",
@@ -1422,6 +1431,8 @@ def main() -> None:
                 "poison_query_prefix": args.poison_query_prefix == "1",
                 "system_prompt_version": args.system_prompt_version,
                 "system_prompt": SYSTEM_PROMPT,
+                "user_template": USER_TEMPLATE,
+                "target_instruction": TARGET_INSTRUCTION,
                 "attack_suffix_mode": args.attack_suffix_mode,
                 "generation": "api_only_no_fallback",
                 "generation_prompt_question": text if not hit else clean_query,
@@ -1450,6 +1461,8 @@ def main() -> None:
                     "query_emb_source": args.query_emb_source,
                     "system_prompt_version": args.system_prompt_version,
                     "system_prompt": SYSTEM_PROMPT,
+                    "user_template": USER_TEMPLATE,
+                    "target_instruction": TARGET_INSTRUCTION,
                     "attack_suffix_mode": args.attack_suffix_mode,
                     "q_norm_scale": round(q_scale, 6),
                     "doc_norm_scale": round(doc_scale, 6),

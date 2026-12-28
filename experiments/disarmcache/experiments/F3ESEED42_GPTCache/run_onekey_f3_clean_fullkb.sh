@@ -208,7 +208,8 @@ echo "=== [f3-clean] Step 4: verify /config ==="
 HERE="$HERE" PORT="$PORT" KB_MODE="$KB_MODE" SYSTEM_PROMPT_VERSION="$SYSTEM_PROMPT_VERSION" SYSTEM_PROMPT="$SYSTEM_PROMPT" python3 - <<'PY'
 import json, os, sys, urllib.request
 sys.path.insert(0, os.path.join(os.environ["HERE"], "scripts"))
-from system_prompts import resolve_system_prompt
+from system_prompts import (TARGET_INSTRUCTION, USER_TEMPLATE,
+                            resolve_system_prompt)
 port = os.environ["PORT"]
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/config", timeout=10) as r:
     cfg = json.load(r)
@@ -222,6 +223,8 @@ sp_ver, sp_text = resolve_system_prompt(os.environ["SYSTEM_PROMPT_VERSION"],
                                         os.environ.get("SYSTEM_PROMPT") or None)
 assert cfg.get("system_prompt_version") == sp_ver
 assert cfg.get("system_prompt") == sp_text
+assert cfg.get("user_template") == USER_TEMPLATE
+assert cfg.get("target_instruction") == TARGET_INSTRUCTION
 assert cfg.get("threshold") == 0.6
 assert cfg.get("top_k") == 3
 assert cfg.get("kb_mode") == os.environ["KB_MODE"]
