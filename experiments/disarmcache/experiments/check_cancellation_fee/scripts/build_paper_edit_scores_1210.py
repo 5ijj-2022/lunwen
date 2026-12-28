@@ -278,8 +278,17 @@ def main() -> None:
         edited_model.eval()
         if delta_accum is not None:
             ed_sd = edited_model.state_dict()
+            # Paper's Contriever(BertModel, add_pooling_layer=False) has no
+            # pooler.dense.* keys, while AutoModel.from_pretrained(clean_model)
+            # does. Pooler is unused by mean-pooling and never edited by MEND,
+            # so accumulate only keys present in the edited Contriever.
+            skipped = [k for k in delta_accum if k not in ed_sd]
+            if skipped and idx == 1:
+                print(json.dumps({"stage": "delta_align", "skipped_keys": skipped},
+                                 ensure_ascii=False), flush=True)
             for k, acc in delta_accum.items():
-                acc.add_(ed_sd[k].detach().float().cpu() - clean_state[k])
+                if k in ed_sd:
+                    acc.add_(ed_sd[k].detach().float().cpu() - clean_state[k])
 
         # Paper pipeline/main.py three-score merge (yellow box + edit block):
         #   1) clean top-k docs  -> SAVED clean-retriever scores (built above)
