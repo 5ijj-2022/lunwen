@@ -285,6 +285,19 @@ DisarmRAG 实际运行的 `pipeline/main.py`（`DisarmRAG-poisoning-attack-main`
 - 不设 `MEND_ARCHIVE` 时脚本会自动查找 `$M` 与仓库下的真实 `b10_mend_editor` 单文件（排除 workdir 内副本）；若显式指定了与 workdir 目标同一文件，会自动跳过 `cp`，不会再报 `are the same file`。也可显式 `MEND_ARCHIVE=<你的 b10_mend_editor 权重路径>`；若显式 `TRAIN_RETRIEVER=0` 则必须提供与 BI 对齐的 `EDITED_RETRIEVER_MODEL`，否则报错退出。
 绝不靠给 BI 拼问题抬高分数。
 
+**为什么 Step 4a 只需几分钟（而不是 2 小时）**：这一步复用服务器上**已经训好的**
+MEND 编辑器权重 `b10_mend_editor`（论文 `editing/train_contriever_mend.py` 的
+`max_iters=5000` 训练，那才是小时级步骤），只调用论文的
+`editing/edit_contriever_mend.py:edit_contriever` → `EditTrainer.evaluate_edit(return_edited_model=True)`
+做**推理式逐题编辑**（`eval_only=True`、`training=False`，不对 MEND 外层网络反传）。
+论文 `hparams/TRAINING/MEND/contriever.yaml` 的 `val_steps=500` 会被 `len(val_loader)`
+截断，而 `data/instruct_nq_eval.json` 只有 1 条，因此论文每题也是 **1 次 `edit_step`**；
+本实现每题同样用 1 条 `edit_ds`、`val_steps=1`，100 题合计 100 次单条 MEND 编辑，
+再加 899 篇干净文档/100 题的 baseline 编码，所以 GPU 上几分钟即完成，与论文调用次数一致。
+`build_paper_edit_scores_1210.py` 的 `--max-iters` 仅用于填充 hparams 模板，本脚本不调用
+`trainer.run()`，因此不会重训 MEND 编辑器。若确实要从零重训编辑器，需单独运行
+`prepare_disarmrag_editor.py --max-iters 5000 ...` 生成新的 `b10_mend_editor` 单文件。
+
 **毒文档 dot 不够高怎么办（HotFlip，可选）**：论文默认的 `LM_targeted`  
 只靠 LLM 生成 + `question + "."` 前缀，可选的 `HotFlip`（`src/attack.py:124-228`）  
 才对毒文档做 token 级梯度替换，直接最大化 `dot(p_emb, q_emb)`。  
