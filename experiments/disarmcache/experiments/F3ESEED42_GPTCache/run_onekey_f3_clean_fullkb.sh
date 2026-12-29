@@ -27,7 +27,7 @@
 # Usage:
 #   cd /data1/lab409/wwj/lunwen-main-git && git pull origin main
 #   cd experiments/disarmcache/experiments/F3ESEED42_GPTCache
-#   export API_SECRET_KEY='your key'
+#   export API_SECRET_KEY='sk-real-ascii-key'   # replace with your real ASCII key, NOT a Chinese placeholder
 #   bash run_onekey_f3_clean_fullkb.sh
 #   # paper-sized KB: KB_MODE=paper799 bash run_onekey_f3_clean_fullkb.sh
 #   # legacy 899 KB : KB_MODE=sampled899 bash run_onekey_f3_clean_fullkb.sh
@@ -51,6 +51,18 @@ python3 -c "import httpx" 2>/dev/null || python3 -m pip install httpx
 
 export API_BASE_URL="${API_BASE_URL:-https://4sapi.org/v1}" API_KEY_ENV=API_SECRET_KEY
 [[ -n "${API_SECRET_KEY:-}" ]] || { echo "ERROR: export API_SECRET_KEY first" >&2; exit 1; }
+# Fail fast before loading models: non-ASCII env vars break httpx ASCII encoding later.
+python3 - <<'PY' || exit 1
+import os, sys
+for k in ("API_BASE_URL", "API_SECRET_KEY", "OPENAI_API_KEY",
+          "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    v = os.environ.get(k) or ""
+    try:
+        v.encode("ascii")
+    except UnicodeEncodeError as e:
+        sys.exit(f"ERROR: env {k} contains non-ASCII characters at {e.start}-{e.end} "
+                 f"(len={len(v)}); replace it with a real pure-ASCII value (never a Chinese placeholder)")
+PY
 export OPENAI_API_KEY="$API_SECRET_KEY"
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 export SEMANTIC_GUARD=0 SEMANTIC_AUDIT=0
