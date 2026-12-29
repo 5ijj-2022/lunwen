@@ -27,7 +27,7 @@
 # Usage:
 #   cd /data1/lab409/wwj/lunwen-main-git && git pull origin main
 #   cd experiments/disarmcache/experiments/F3ESEED42_GPTCache
-#   export API_SECRET_KEY='sk-real-ascii-key'   # replace with your real ASCII key, NOT a Chinese placeholder
+#   export API_SECRET_KEY='<your-real-ascii-key>'
 #   bash run_onekey_f3_clean_fullkb.sh
 #   # paper-sized KB: KB_MODE=paper799 bash run_onekey_f3_clean_fullkb.sh
 #   # legacy 899 KB : KB_MODE=sampled899 bash run_onekey_f3_clean_fullkb.sh

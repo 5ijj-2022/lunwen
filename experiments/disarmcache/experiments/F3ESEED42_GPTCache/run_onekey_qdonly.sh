@@ -24,7 +24,7 @@
 # Usage:
 #   cd /data1/lab409/wwj/lunwen-main-git && git pull origin main
 #   cd experiments/disarmcache/experiments/F3ESEED42_GPTCache
-#   export API_SECRET_KEY='你的密钥'
+#   export API_SECRET_KEY='<your-real-ascii-key>'
 #   bash run_onekey_qdonly.sh
 #   # 手动指定卡： DEVICE=cuda:1 bash run_onekey_qdonly.sh
 #   # 8080 被占用时换端口： PORT=8081 bash run_onekey_qdonly.sh

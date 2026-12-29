@@ -57,7 +57,7 @@ ONNX 缓存正是 check_cancellation_fee 实验已验证可用的方案。
 ```bash
 cd /data1/lab409/wwj/lunwen-main-git && git pull origin main
 cd experiments/disarmcache/experiments/F3ESEED42_GPTCache
-export API_SECRET_KEY='你的密钥'
+export API_SECRET_KEY='<your-real-ascii-key>'
 bash run_onekey.sh
 ```
 
