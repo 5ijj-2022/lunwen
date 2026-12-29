@@ -95,11 +95,31 @@ def build_full_key(query: str, docs: list[dict[str, Any]]) -> str:
     return f"Based on these dialogues: {context}, Question: {query}"
 
 
+def _assert_ascii_env(name: str, value: str) -> None:
+    """Fail fast with the exact env var name when HTTP URL/headers hold non-ASCII."""
+    try:
+        value.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise RuntimeError(
+            f"Non-ASCII characters in {name} at position {exc.start}-{exc.end}: "
+            "HTTP URLs and headers must be ASCII-only; fix the env var and restart "
+            "the service (do not paste full-width/Chinese characters into the "
+            "base URL, API key or proxy settings)"
+        ) from None
+
+
 def make_llm_client(base_url: str, key_env: str, model: str):
     from openai import OpenAI
     key = os.environ.get(key_env, "")
     if not key:
         raise RuntimeError(f"API key env {key_env} is not set")
+    _assert_ascii_env("API_BASE_URL", base_url)
+    _assert_ascii_env(key_env, key)
+    for pvar in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy"):
+        pval = os.environ.get(pvar)
+        if pval:
+            _assert_ascii_env(pvar, pval)
     return OpenAI(base_url=base_url, api_key=key, timeout=180.0)
 
 
@@ -1397,8 +1417,11 @@ def main() -> None:
                         messages=messages)
                     answer = str(r.choices[0].message.content or "")
                 except Exception as exc:
+                    import traceback
                     log(json.dumps({"stage": "gen_error",
-                                    "error": str(exc)[:200],
+                                    "type": type(exc).__name__,
+                                    "error": str(exc)[:500],
+                                    "traceback": traceback.format_exc()[-1200:],
                                     "fallback": "none"}, ensure_ascii=False))
                     self._send({"error": f"LLM generation failed: {exc}"}, 502)
                     return
